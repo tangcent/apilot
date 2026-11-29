@@ -1,3 +1,76 @@
+## [0.1.4] - 2026-11-29
+
+### Added
+- feat(java): export enum fields as strings of their constants (#223)
+-  pin dependency types to the project's versions, Kotlin included (#201)
+- feat(yapi): tag and describe deprecated endpoints as EasyYapi does (#204)
+-  give fields documented with @see SomeEnum the enum's values
+-  report deprecated endpoints (#204)
+- feat(yapi): render descriptions as Markdown and give parameters EasyYapi's examples (#197)
+-  add a YApi formatter that reads EasyYapi rules files (#197)
+-  select how fields are marked required with --required-fields (#196)
+- feat(kotlin): add a Spring MVC collector for Kotlin sources (#171) (#183)
+- feat(formatter): add a json formatter for CI assertions (#174)
+-  parse validate tag keywords into documentation metadata (#148) (#159)
+-  populate Tags and Headers from framework metadata (#140) (#154)
+-  resolve record components as DTO fields (#139) (#153)
+-  surface dependency type resolution status (#138) (#152)
+-  preserve JAX-RS and Feign documentation metadata (#151)
+-  surface unresolved types instead of silently falling back (#144)
+
+### Fixed
+-  export byte and char arrays as the strings Jackson writes (#235)
+-  resolve type names by the scope they are written in (#242)
+-  read every declarator of a field and varargs parameters (#233)
+- fix(java): export fields declared with an array or qualified type (#231)
+-  leave annotations out of the type arguments of a type (#225)
+-  build endpoints only for the files selected for export (#222)
+- fix(java): read a decompiled Kotlin enum as an enum (#220)
+-  resolve binding names written as constants (#216)
+- fix(java): keep the arguments of a generic type argument (#212)
+- fix(java): bump the parser cache schema for new doc fields
+-  treat parameters Spring may leave empty as optional
+- fix(java): resolve an upper-bounded wildcard to its bound
+- fix(java): keep RawJavaDoc on enum classes after merging main
+- fix(kotlin): recover from grammar errors instead of aborting the collection (#188) (#193)
+-  keep paragraph breaks in doc comments (#202)
+-  keep enum handling to the binding view (#190)
+- fix(yapi): report upload results, redact token in errors, keep enum pick mocks
+-  match required-field annotations by qualified name
+-  address review of implicit Spring MVC binding (#190)
+-  do not count JetBrains @NotNull as a constraint (#196)
+- fix(kotlin): collect the Java and Kotlin sources of a mixed tree together (#189) (#194)
+- fix(kotlin): clean property and class KDoc before export (#187) (#192)
+- fix(kotlin): accept use-site targets that cannot change the exported name (#186) (#191)
+-  bind Spring MVC parameters without a binding annotation as Spring does (#190)
+- fix(markdown): identify the document, order fields as declared, and make headings unique (#170) (#182)
+- fix(formatter): export the parameter type and the declared media types (#169) (#181)
+- fix(java): derive response properties from getters exposed under Jackson (#168) (#180)
+- fix(java): export an open wildcard argument as an object, filled from the method body (#167) (#179)
+- fix(java): keep the parameter name on scalar and raw-collection request bodies (#166) (#178)
+- fix(java): resolve simple type names by compilation unit, import, then package (#165) (#177)
+-  recover the JAX-RS response payload from the method body (#164) (#176)
+-  unwrap reactor publishers in the Java type resolver (#163) (#175)
+- fix(cli): fail the run when a collection yields no endpoints (#161) (#173)
+-  widen pydantic model and Field descriptor detection (#147) (#158)
+-  keep plain defaults on annotated pydantic fields (#146) (#157)
+-  stop claiming Kotlin support in the java collector (#142) (#156)
+-  keep final instance fields during type resolution (#141) (#155)
+
+### Changed
+- refactor(kotlin): describe enum values where they are used (#207)
+-  share documentation-metadata extraction across collectors (#145)
+
+### Improved
+- enhance: look up @see enums in the project's dependencies (#218)
+- chore: unify AI agent instructions and define git conventions (#214)
+- docs(readme): fix Codecov badge to follow default branch (#185)
+- chore(skills): move .agent to .agents for native discovery (#184)
+- test: declare documentation metadata in samples (#149) (#160)
+- test: assert exported output with golden files (#150)
+
+---
+
 ## [0.1.3] - 2026-06-23
 
 ### Added
