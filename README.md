@@ -264,6 +264,12 @@ build file, so the first export of a project takes as long as that command, and
 later ones do not. An older CLI still resolves types, from the version the
 index holds, and a warning says so.
 
+A call to the indexer that does not finish is ended: after two minutes, or five
+for the dependency tree. A tree that is not read in time is reported as one that
+could not be read, and types are still looked up. When a lookup of a type runs
+out of time, the indexer is taken to be stuck: the type is listed as a failed
+lookup, and the types after it are not looked up and are reported as unresolved.
+
 Whenever a type may come from a version other than the project's, a warning
 says why: the tree could not be resolved, or the version it names is not
 indexed. Types the indexer reports reading from another version are listed

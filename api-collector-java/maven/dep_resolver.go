@@ -53,6 +53,11 @@ func registeredSourceParser(language string) SourceParser {
 // UseGetClass switches to `get-class`, which reads the version the index
 // holds. A class explore fails on is read with get-class too, and the failure
 // is reported through Failed.
+//
+// A call to the indexer that runs out of time (see CallTimeout) means the
+// indexer is stuck, and a stuck indexer is not asked again: the class is
+// reported through Failed, and every class that is not cached is a miss that
+// costs no call. What was read before keeps answering.
 type MavenDependencyResolver struct {
 	mu          sync.Mutex
 	parser      *parser.Parser
@@ -70,6 +75,9 @@ type MavenDependencyResolver struct {
 	unpinned map[string]string
 	// failed maps a class whose lookup failed to the reason.
 	failed map[string]string
+	// stuck is the call that ran out of time, once one has: the indexer is
+	// not asked again.
+	stuck error
 }
 
 func NewMavenDependencyResolver() (*MavenDependencyResolver, error) {
@@ -141,7 +149,8 @@ func (r *MavenDependencyResolver) Unpinned() []string {
 // CLI exited with an error, answered in a shape the resolver does not know,
 // or returned a source no parser could read. A class missing from the index
 // is not a failure. When get-class read a class explore had failed on, the
-// reason says so.
+// reason says so. A lookup that ran out of time says so too, and that the
+// classes after it were not looked up: they are not listed.
 func (r *MavenDependencyResolver) Failed() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -236,23 +245,46 @@ type exploreJSON struct {
 	} `json:"_meta"`
 }
 
+// stopAsking records that the call about className ran out of time: the
+// indexer is stuck, and is not asked about another class. reason is what the
+// lookup of className failed with.
+func (r *MavenDependencyResolver) stopAsking(className, reason string, timeout error) {
+	r.stuck = timeout
+	r.failed[className] = reason + "; dependency types after it were not looked up"
+}
+
 func (r *MavenDependencyResolver) resolveFromCLI(className string) *parser.Class {
+	if r.stuck != nil {
+		return nil
+	}
 	var fetched *fetchedClass
 	var err error
 	if r.getClass {
 		fetched, err = r.fetchWithGetClass(className)
 		if err != nil {
+			if isTimeout(err) {
+				r.stopAsking(className, err.Error(), err)
+				return nil
+			}
 			r.failed[className] = err.Error()
 			return nil
 		}
 	} else {
 		fetched, err = r.explore(className)
 		if err != nil {
+			if isTimeout(err) {
+				// A stuck indexer will not answer get-class either.
+				r.stopAsking(className, err.Error(), err)
+				return nil
+			}
 			// The explore contract is missing or broken: read the class the
 			// way a CLI without explore does, and say so.
 			reason := err.Error()
 			fetched, err = r.fetchWithGetClass(className)
 			switch {
+			case isTimeout(err):
+				r.stopAsking(className, reason+"; get-class: "+err.Error(), err)
+				return nil
 			case err != nil:
 				reason += "; get-class: " + err.Error()
 			case fetched != nil:
