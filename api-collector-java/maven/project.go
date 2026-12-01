@@ -219,6 +219,13 @@ func LoadProjectContext(projectPath string) (ProjectContext, error) {
 	return loadProjectContext(runCLI, projectPath)
 }
 
+// LoadProjectContextVia is LoadProjectContext through run, which makes the
+// calls of the indexer CLI: the Run of a ServeSession answers the first
+// project-context already settled, and the second call is then not made.
+func LoadProjectContextVia(run func(args ...string) ([]byte, error), projectPath string) (ProjectContext, error) {
+	return loadProjectContext(run, projectPath)
+}
+
 func loadProjectContext(run runner, projectPath string) (ProjectContext, error) {
 	ctx, err := queryProjectContext(run, projectPath)
 	if err != nil {

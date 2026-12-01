@@ -136,7 +136,7 @@ func stubIndexerVersion(t *testing.T, version string, project maven.ProjectConte
 	asked := 0
 	mavenAvailable = func() bool { return true }
 	mavenVersion = func() (string, error) { return version, nil }
-	loadProjectContext = func(string) (maven.ProjectContext, error) {
+	loadProjectContext = func(func(...string) ([]byte, error), string) (maven.ProjectContext, error) {
 		asked++
 		return project, err
 	}

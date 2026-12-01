@@ -28,12 +28,24 @@ type JavaCollector struct {
 	shared *Dependencies
 }
 
-// mavenAvailable, mavenVersion and loadProjectContext are variables so tests
-// can force each branch without installing or uninstalling maven-indexer-cli.
+// indexerSession is the long-running indexer a Collect call reads the project's
+// dependency tree and its dependency classes through: Run is a call of the
+// indexer CLI, and Close ends the indexer.
+type indexerSession interface {
+	Run(args ...string) ([]byte, error)
+	Close()
+}
+
+// mavenAvailable, mavenVersion, loadProjectContext and newIndexerSession are
+// variables so tests can force each branch without installing or uninstalling
+// maven-indexer-cli. loadProjectContext asks for the project's dependency tree
+// through run, the indexer session's; newIndexerSession starts nothing until
+// the first request.
 var (
 	mavenAvailable     = maven.IsAvailable
 	mavenVersion       = maven.CLIVersion
-	loadProjectContext = maven.LoadProjectContext
+	loadProjectContext = maven.LoadProjectContextVia
+	newIndexerSession  = func() indexerSession { return maven.NewServeSession() }
 )
 
 // New returns a new JavaCollector.
@@ -349,6 +361,9 @@ const installGuidance = "Install it with `npm install -g maven-indexer-cli` (htt
 type Dependencies struct {
 	resolution collector.DependencyResolution
 	resolver   *maven.MavenDependencyResolver
+	// session is the indexer process the resolver reads through, when it reads
+	// through one that Close has to end.
+	session indexerSession
 }
 
 // NewDependencies returns the active dependency resolution that reads classes
@@ -378,6 +393,10 @@ func NewDependencies(dr *maven.MavenDependencyResolver) *Dependencies {
 // dependency tree is read first: every class is then pinned to the version
 // the tree names. An older CLI reads classes with get-class, as before, from
 // the version the index holds.
+//
+// The tree and the classes are asked of one indexer session, which keeps a
+// single `maven-indexer-cli serve` process for the whole run when the CLI has
+// that command, and starts one process per call when it does not.
 func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 	state := func(s collector.DependencyResolutionState, detail string) *Dependencies {
 		return &Dependencies{resolution: collector.DependencyResolution{State: s, Detail: detail}}
@@ -406,38 +425,50 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 				maven.ToolName, affected, installGuidance))
 	}
 
-	active := func(detail string) *Dependencies {
+	// active makes the resolution that reads classes through session, or one
+	// process per class when session is nil. It takes over session, and ends it
+	// when it cannot make the resolution.
+	active := func(detail string, session indexerSession) *Dependencies {
 		dr, err := maven.NewMavenDependencyResolver()
 		if err != nil {
+			if session != nil {
+				session.Close()
+			}
 			return state(collector.DependencyResolutionToolMissing,
 				fmt.Sprintf("%s found but the dependency class resolver failed to start: %v", maven.ToolName, err))
 		}
 		deps := state(collector.DependencyResolutionActive, detail)
 		deps.resolver = dr
+		if session != nil {
+			dr.SetRunner(session.Run)
+			deps.session = session
+		}
 		return deps
 	}
 
 	// A CLI older than 1.2.0 has neither project-context nor explore.
 	if version, err := mavenVersion(); err == nil && !maven.PinsProjectVersions(version) {
 		deps := active(fmt.Sprintf("%s %s reads each type from the version the index holds; 1.2.0 or later pins types to the versions the project uses",
-			maven.ToolName, version))
+			maven.ToolName, version), nil)
 		if deps.resolver != nil {
 			deps.resolver.UseGetClass()
 		}
 		return deps
 	}
 
-	project, err := loadProjectContext(sourceDir)
+	session := newIndexerSession()
+	project, err := loadProjectContext(session.Run, sourceDir)
 	if err != nil {
 		// Classes can still be read; only the versions are in doubt.
 		deps := active(fmt.Sprintf("%s could not read the project's dependency tree (%v): types may come from a version other than the one the project uses",
-			maven.ToolName, err))
+			maven.ToolName, err), session)
 		if deps.resolver != nil {
 			deps.resolver.SetProjectPath(sourceDir)
 		}
 		return deps
 	}
 	if project.Tree == "resolved" && !project.HasDependencies() && len(declared) == 0 {
+		session.Close()
 		return state(collector.DependencyResolutionNoDeps, "")
 	}
 
@@ -445,7 +476,7 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 	if project.Tree != "resolved" {
 		detail = unpinnedTreeDetail(project)
 	}
-	deps := active(detail)
+	deps := active(detail, session)
 	if deps.resolver != nil {
 		deps.resolver.SetProjectPath(sourceDir)
 	}
@@ -482,10 +513,13 @@ func (d *Dependencies) Resolver() *maven.MavenDependencyResolver {
 	return d.resolver
 }
 
-// Close releases the resolver.
+// Close releases the resolver and ends the indexer session it reads through.
 func (d *Dependencies) Close() {
 	if d.resolver != nil {
 		d.resolver.Close()
+	}
+	if d.session != nil {
+		d.session.Close()
 	}
 }
 

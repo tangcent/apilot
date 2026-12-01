@@ -26,6 +26,11 @@ import (
 const (
 	hangingIndexerDirEnv  = "APILOT_FAKE_INDEXER_DIR"
 	hangingIndexerHangEnv = "APILOT_FAKE_INDEXER_HANG"
+	// With the next one set the fake has a serve command, which reads a request
+	// per line as the real one does; it never answers the command named by
+	// hangingIndexerServeHangEnv. Without it the fake is a CLI that has no serve.
+	hangingIndexerServeEnv     = "APILOT_FAKE_INDEXER_SERVE"
+	hangingIndexerServeHangEnv = "APILOT_FAKE_INDEXER_SERVE_HANG"
 )
 
 // coldTree is the declared view the indexer answers a root that declares no
@@ -35,7 +40,8 @@ const coldTree = `{"kind":"maven","tree":"declared","declared":[]}`
 // setHangingIndexerTrees makes the fake answer its first project-context calls
 // with trees, in turn, as the indexer answers a project whose tree is not
 // resolved yet, or could not be. The calls after them go as the others do, and
-// hang if project-context does.
+// hang if project-context does. serve answers its first project-context
+// requests from the same trees, counted apart from the calls.
 func setHangingIndexerTrees(t *testing.T, state string, trees ...string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(state, "trees"), []byte(strings.Join(trees, "\n")), 0o644); err != nil {
@@ -102,7 +108,63 @@ func hangingIndexerLogged(dir, command string) int {
 	return n
 }
 
+// hangingIndexerResult is what the fake CLI prints with --json for a call, and
+// answers for a request of serve.
+func hangingIndexerResult(command, identifier string) any {
+	if command == "project-context" {
+		return map[string]any{"kind": "maven", "tree": "resolved", "declared": []any{map[string]any{}, map[string]any{}},
+			"resolved": map[string]any{"coordinates": []any{map[string]any{}, map[string]any{}, map[string]any{}}}}
+	}
+	classes := []map[string]string{}
+	if identifier == "com.example.lib.Page" {
+		classes = append(classes, map[string]string{"className": identifier, "artifact": "com.example:lib:1.0.0", "source": timeoutPageSource, "language": "java"})
+	}
+	return map[string]any{"classes": classes}
+}
+
+// runHangingServe plays `serve`: one answer per request, in order, until its
+// input ends.
+func runHangingServe(dir string) int {
+	hangingIndexerLog(dir, "serve", "")
+	in := bufio.NewReader(os.Stdin)
+	for {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return 0
+		}
+		var req struct {
+			ID      json.RawMessage `json:"id"`
+			Command string          `json:"command"`
+			Args    struct {
+				Identifiers []string `json:"identifiers"`
+			} `json:"args"`
+		}
+		if err := json.Unmarshal(line, &req); err != nil {
+			return 2
+		}
+		identifier := ""
+		if len(req.Args.Identifiers) > 0 {
+			identifier = req.Args.Identifiers[0]
+		}
+		hangingIndexerLog(dir, "served-"+req.Command, identifier)
+		if req.Command == "project-context" {
+			if tree, ok := hangingIndexerTree(dir, hangingIndexerLogged(dir, "served-project-context")); ok {
+				fmt.Printf("{\"id\":%s,\"result\":%s}\n", req.ID, tree)
+				continue
+			}
+		}
+		if hang := os.Getenv(hangingIndexerServeHangEnv); hang != "" && hang == req.Command {
+			time.Sleep(time.Hour)
+		}
+		result, _ := json.Marshal(hangingIndexerResult(req.Command, identifier))
+		fmt.Printf("{\"id\":%s,\"result\":%s}\n", req.ID, result)
+	}
+}
+
 func runHangingIndexer(dir string, args []string) int {
+	if len(args) == 1 && args[0] == "serve" && os.Getenv(hangingIndexerServeEnv) != "" {
+		return runHangingServe(dir)
+	}
 	command, identifier := "", ""
 	switch {
 	case len(args) == 1 && args[0] == "--version":
@@ -119,21 +181,15 @@ func runHangingIndexer(dir string, args []string) int {
 			return 0
 		}
 	}
-	if os.Getenv(hangingIndexerHangEnv) == command {
+	if hang := os.Getenv(hangingIndexerHangEnv); hang != "" && hang == command {
 		time.Sleep(time.Hour)
 	}
 
 	switch command {
 	case "version":
 		fmt.Println("1.2.1")
-	case "project-context":
-		fmt.Println(`{"kind":"maven","tree":"resolved","declared":[{},{}],"resolved":{"coordinates":[{},{},{}]}}`)
-	case "explore":
-		classes := []map[string]string{}
-		if identifier == "com.example.lib.Page" {
-			classes = append(classes, map[string]string{"className": identifier, "artifact": "com.example:lib:1.0.0", "source": timeoutPageSource, "language": "java"})
-		}
-		data, _ := json.Marshal(map[string]any{"classes": classes})
+	case "project-context", "explore":
+		data, _ := json.Marshal(hangingIndexerResult(command, identifier))
 		fmt.Println(string(data))
 	default:
 		fmt.Fprintln(os.Stderr, "error: unexpected call", strings.Join(args, " "))
@@ -370,6 +426,118 @@ func TestSetupDependencies_AnExploreThatNeverAnswersStopsTheLookups(t *testing.T
 	for _, pid := range pids {
 		if processRunning(pid) {
 			t.Errorf("the explore that timed out (process %d) is still running", pid)
+		}
+	}
+}
+
+// installHangingServe is installHangingIndexer for a CLI that has a serve
+// command, which never answers serveHang.
+func installHangingServe(t *testing.T, serveHang string) string {
+	t.Helper()
+	state := installHangingIndexer(t, "")
+	t.Setenv(hangingIndexerServeEnv, "1")
+	t.Setenv(hangingIndexerServeHangEnv, serveHang)
+	return state
+}
+
+// A serve that never answers project-context is a timeout like a one-shot call
+// that never finishes, with the same warning; the classes are still looked up,
+// one process per call, since the session cannot be relied on any more.
+func TestSetupDependencies_AServeThatNeverAnswersProjectContextIsReportedAsATimeoutAndClassesAreStillRead(t *testing.T) {
+	dir := t.TempDir()
+	writePom(t, dir, pomWithDeps)
+	state := installHangingServe(t, "project-context")
+	// Long enough for the fake to start and read the request on a slow machine.
+	useRealIndexerWithTimeouts(t, time.Minute, 8*time.Second)
+
+	deps := SetupDependencies(dir, false)
+	defer deps.Close()
+
+	dr := deps.Resolution()
+	if dr.State != collector.DependencyResolutionActive {
+		t.Fatalf("state = %q, want active: classes can still be read", dr.State)
+	}
+	want := "maven-indexer-cli could not read the project's dependency tree (maven-indexer-cli project-context did not finish within 8s): types may come from a version other than the one the project uses"
+	if dr.Detail != want {
+		t.Errorf("detail = %q\nwant     %q", dr.Detail, want)
+	}
+
+	if class := deps.Resolver().ResolveClass("com.example.lib.Page"); class == nil {
+		t.Error("a class was not read after the project-context timed out")
+	}
+	if len(deps.Resolution().Failed) != 0 {
+		t.Errorf("failed = %q: a slow project-context is not a failed lookup", deps.Resolution().Failed)
+	}
+
+	// The class was read by a call of its own, not by the serve that was ended.
+	if explored, _ := hangingIndexerCalls(t, state, "explore"); len(explored) != 1 {
+		t.Errorf("one-shot explore was asked for %q, want the one class", explored)
+	}
+	if served, _ := hangingIndexerCalls(t, state, "served-explore"); len(served) != 0 {
+		t.Errorf("serve was asked to explore %q after it ran out of time", served)
+	}
+	_, serves := hangingIndexerCalls(t, state, "serve")
+	if len(serves) > 1 {
+		t.Errorf("serve was started %d times, want once", len(serves))
+	}
+	for _, pid := range serves {
+		if processRunning(pid) {
+			t.Errorf("the serve that did not answer (process %d) is still running", pid)
+		}
+	}
+}
+
+// The serve form of
+// TestSetupDependencies_AnAggregatorWhoseTreeIsNeverReadStillResolvesClasses:
+// serve answers the first project-context of a cold root with a declared view
+// that lists no dependency and never answers the second. The root is not taken
+// for a project without dependencies, and its classes are looked up one process
+// per call.
+func TestSetupDependencies_AnAggregatorWhoseTreeServeNeverReadsStillResolvesClasses(t *testing.T) {
+	dir := t.TempDir()
+	writePom(t, dir, pomAggregator)
+	state := installHangingServe(t, "project-context")
+	setHangingIndexerTrees(t, state, coldTree)
+	// Long enough for serve to start and answer the first request on a slow
+	// machine.
+	useRealIndexerWithTimeouts(t, time.Minute, 10*time.Second)
+
+	deps := SetupDependencies(dir, false)
+	defer deps.Close()
+
+	// The cold answer, then the request that was not answered. A machine so busy
+	// that the first request ran out of time too never got to the second.
+	if asked, _ := hangingIndexerCalls(t, state, "served-project-context"); len(asked) < 2 {
+		t.Skip("serve did not answer the first project-context in time: a machine too busy for this test")
+	} else if len(asked) > 2 {
+		t.Errorf("serve was asked for project-context %d times, want twice", len(asked))
+	}
+
+	dr := deps.Resolution()
+	if dr.State != collector.DependencyResolutionActive {
+		t.Fatalf("state = %q, want active: the modules have dependencies, only their tree is unknown", dr.State)
+	}
+	want := "maven-indexer-cli could not read the project's dependency tree (maven-indexer-cli project-context did not finish within 10s): types may come from a version other than the one the project uses"
+	if dr.Detail != want {
+		t.Errorf("detail = %q\nwant     %q", dr.Detail, want)
+	}
+
+	if class := deps.Resolver().ResolveClass("com.example.lib.Page"); class == nil {
+		t.Error("a class was not read after the tree could not be read")
+	}
+	if explored, _ := hangingIndexerCalls(t, state, "explore"); len(explored) != 1 {
+		t.Errorf("one-shot explore was asked for %q, want the one class", explored)
+	}
+	if served, _ := hangingIndexerCalls(t, state, "served-explore"); len(served) != 0 {
+		t.Errorf("serve was asked to explore %q after it ran out of time", served)
+	}
+	_, serves := hangingIndexerCalls(t, state, "serve")
+	if len(serves) != 1 {
+		t.Errorf("serve was started %d times, want once", len(serves))
+	}
+	for _, pid := range serves {
+		if processRunning(pid) {
+			t.Errorf("the serve that did not answer (process %d) is still running", pid)
 		}
 	}
 }

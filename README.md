@@ -261,7 +261,10 @@ the index holds and are reported as unpinned. It asks the indexer for the
 project's dependency tree first: the indexer runs
 `mvn dependency:tree` (or `gradle dependencies`) once and caches the result per
 build file, so the first export of a project takes as long as that command, and
-later ones do not. An older CLI still resolves types, from the version the
+later ones do not. A CLI that has the `serve` command answers the tree and
+every class lookup of an export from one long-running process; a CLI without
+it is started once per lookup, with the same result.
+An older CLI still resolves types, from the version the
 index holds, and a warning says so.
 
 A call to the indexer that does not finish is ended: after two minutes, or five
