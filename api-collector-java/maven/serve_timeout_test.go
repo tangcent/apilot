@@ -1,12 +1,15 @@
 package maven
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -152,6 +155,38 @@ func TestServeSession_AProcessThatEndsWhileAChildHoldsItsOutputIsReplacedByTheFa
 	}
 	if n := ts.startCount(); n != 1 {
 		t.Errorf("serve started %d times, want once", n)
+	}
+}
+
+// Once a process has ended and been waited for, its pid may be given to
+// another process, and ending a tree by that pid would end that one. A process
+// that has ended is not ended again.
+func TestServeSession_AProcessThatHasEndedIsNotEndedAgain(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows ends a tree by the pid of its root")
+	}
+	var ended atomic.Int32
+	origCommand := taskkillCommand
+	taskkillCommand = func(ctx context.Context, pid int) *exec.Cmd {
+		ended.Add(1)
+		return exec.CommandContext(ctx, "cmd", "/c", "exit 0")
+	}
+	t.Cleanup(func() { taskkillCommand = origCommand })
+
+	ts := newTestSession(t, "no-serve")
+	ts.within(t, 60*time.Second, func() {
+		proc, err := ts.startProcess()
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-proc.exited
+		ts.mu.Lock()
+		ts.proc = proc
+		ts.abandonProcess()
+		ts.mu.Unlock()
+	})
+	if n := ended.Load(); n != 0 {
+		t.Errorf("the tree of a process that had ended was ended %d times", n)
 	}
 }
 

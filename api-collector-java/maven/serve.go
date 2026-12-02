@@ -302,10 +302,21 @@ func (s *ServeSession) endProcess() {
 	select {
 	case <-p.exited:
 	case <-timer.C:
-		endProcessTree(p.cmd.Process)
+		p.endTree()
 		<-p.exited
 	}
 	p.stdout.Close()
+}
+
+// endTree ends the process with what it started, unless it has been waited for
+// already: its pid may name another process by then, whose tree ending it by
+// that pid would end.
+func (p *serveProcess) endTree() {
+	select {
+	case <-p.exited:
+	default:
+		endProcessTree(p.cmd.Process)
+	}
 }
 
 // abandonProcess ends a process that does not answer, at once: closing its
@@ -321,7 +332,7 @@ func (s *ServeSession) abandonProcess() {
 	// can be given a deadline, now; where it cannot, this does nothing. A write
 	// that waits for the process to read its input ends with the process too.
 	p.stdout.SetReadDeadline(time.Now())
-	endProcessTree(p.cmd.Process)
+	p.endTree()
 	p.stdin.Close()
 	<-p.exited
 	p.stdout.Close()
