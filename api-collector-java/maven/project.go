@@ -37,6 +37,10 @@ var (
 // output open for ever. A variable so that a test can shorten it.
 var cliWaitDelay = 5 * time.Second
 
+// endCLI ends the CLI of a call at its deadline, with what it started. A
+// variable so that a test can have it find the CLI already gone.
+var endCLI = endProcessTree
+
 // timeoutError is a call of the indexer CLI that did not finish in time and was
 // ended.
 type timeoutError struct {
@@ -95,13 +99,17 @@ func runCLIContext(ctx context.Context, timeout time.Duration, args ...string) (
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliName, args...)
-	// Cancel is called only when ctx ends before the CLI is seen to exit, so
-	// interrupted tells a CLI the deadline ended from one that exited in time
-	// and left a process that holds the output past the deadline.
+	// Cancel is called only when ctx ends before the CLI is seen to exit, and
+	// finds nothing to end when the CLI exited on its own in that instant, so
+	// interrupted tells a CLI the deadline ended from one that exited in time,
+	// whether or not a process it started holds the output past the deadline.
 	var interrupted atomic.Bool
 	cmd.Cancel = func() error {
-		interrupted.Store(true)
-		return endProcessTree(cmd.Process)
+		err := endCLI(cmd.Process)
+		if err == nil {
+			interrupted.Store(true)
+		}
+		return err
 	}
 	cmd.WaitDelay = cliWaitDelay
 

@@ -461,6 +461,28 @@ func TestRunCLI_ACLIThatExitedBeforeItsDeadlineIsNotATimeout(t *testing.T) {
 	}
 }
 
+// A CLI that exits on its own at the very instant of its deadline is still
+// cancelled, and ending it then finds nothing to end. It finished, so its exit
+// status is the answer, not a timeout. That instant cannot be timed from a
+// test: the CLI hangs, and ending it reports what it reports for a CLI that
+// has already exited.
+func TestRunCLI_ACLIThatTheDeadlineFindsExitedIsNotATimeout(t *testing.T) {
+	installFakeCLI(t, "hang")
+	setTimeouts(t, time.Second, time.Hour)
+	origEnd := endCLI
+	endCLI = func(p *os.Process) error {
+		endProcessTree(p)
+		return os.ErrProcessDone
+	}
+	t.Cleanup(func() { endCLI = origEnd })
+
+	_, err := runCLI("--json", "explore", "com.example.Foo")
+	var exitErr *exec.ExitError
+	if isTimeout(err) || !errors.As(err, &exitErr) {
+		t.Errorf("err = %v, want the CLI's exit status: the deadline did not end it", err)
+	}
+}
+
 // On Windows maven-indexer-cli is a .cmd file that cmd.exe runs, node is below
 // it, and a build tool below node. Ending cmd.exe alone leaves the rest
 // running, so a call that is ended takes the whole tree with it.
