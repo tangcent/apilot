@@ -369,7 +369,10 @@ func NewDependencies(dr *maven.MavenDependencyResolver) *Dependencies {
 // The build file is read before the tool check so that a project with no
 // dependencies reports no-deps instead of blaming a missing tool. A root that
 // aggregates modules usually declares no dependency itself, so it is asked
-// about before it is judged to have none.
+// about before it is judged to have none, and only a resolved tree that is
+// empty judges so: the indexer answers such a root with a declared view that
+// lists nothing until it has resolved the tree, and still does when the build
+// tool fails or runs out of time.
 //
 // When resolution runs with maven-indexer-cli 1.2.0 or later, the project's
 // dependency tree is read first: every class is then pinned to the version
@@ -434,7 +437,7 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 		}
 		return deps
 	}
-	if !project.HasDependencies() && len(declared) == 0 {
+	if project.Tree == "resolved" && !project.HasDependencies() && len(declared) == 0 {
 		return state(collector.DependencyResolutionNoDeps, "")
 	}
 

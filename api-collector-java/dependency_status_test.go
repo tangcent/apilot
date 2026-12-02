@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	collector "github.com/tangcent/apilot/api-collector"
 	"github.com/tangcent/apilot/api-collector-java/maven"
@@ -170,6 +171,59 @@ func TestDependencyResolution_AnAggregatorRootIsAskedBeforeItIsJudgedToHaveNoDep
 	stubIndexer(t, maven.ProjectContext{Kind: "maven", Tree: "resolved"}, nil)
 	if dr := collectStatus(t, dir); dr.State != collector.DependencyResolutionNoDeps {
 		t.Errorf("state = %q, want no-deps: nothing in the tree", dr.State)
+	}
+}
+
+// The indexer answers a root that aggregates modules with a declared view that
+// lists no dependency until it has resolved the tree, and still does when its
+// build tool fails or runs out of time, saying so or not. Only a resolved tree
+// that is empty means the project has no dependencies; any other answer leaves
+// the classes to be looked up, unpinned, and says why. The answers come from a
+// fake maven-indexer-cli on PATH (see cli_timeout_test.go), so the tree is read
+// as an export reads it, a second call included.
+func TestDependencyResolution_AnAggregatorHasNoDepsOnlyWhenItsResolvedTreeIsEmpty(t *testing.T) {
+	const (
+		failed        = `{"kind":"maven","tree":"declared","declared":[],"resolveError":"Process timed out after 60000ms"}`
+		resolvedEmpty = `{"kind":"maven","tree":"resolved","declared":[],"resolved":{"coordinates":[]}}`
+		noBuild       = `{"kind":"none","tree":"none","declared":[]}`
+
+		notResolved = "the project's dependency tree is unavailable (it has not been resolved): types come from the version the index holds, not the one the project uses"
+		timedOut    = "the project's dependency tree is unavailable (Process timed out after 60000ms): types come from the version the index holds, not the one the project uses"
+	)
+	for _, tt := range []struct {
+		name   string
+		trees  []string
+		asked  int
+		state  collector.DependencyResolutionState
+		detail string
+	}{
+		{"the tree read again failed to resolve", []string{coldTree, failed}, 2, collector.DependencyResolutionActive, timedOut},
+		{"the first answer says the tree failed to resolve", []string{failed}, 1, collector.DependencyResolutionActive, timedOut},
+		{"the tree read again is still not resolved", []string{coldTree, coldTree}, 2, collector.DependencyResolutionActive, notResolved},
+		{"the indexer knows no build there", []string{noBuild}, 1, collector.DependencyResolutionActive, notResolved},
+		{"the resolved tree is empty", []string{resolvedEmpty}, 1, collector.DependencyResolutionNoDeps, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePom(t, dir, pomAggregator)
+			state := installHangingIndexer(t, "")
+			setHangingIndexerTrees(t, state, tt.trees...)
+			useRealIndexerWithTimeouts(t, time.Minute, time.Minute)
+
+			deps := SetupDependencies(dir, false)
+			defer deps.Close()
+
+			dr := deps.Resolution()
+			if dr.State != tt.state || dr.Detail != tt.detail {
+				t.Errorf("state = %q, detail %q\nwant  %q, detail %q", dr.State, dr.Detail, tt.state, tt.detail)
+			}
+			if active := tt.state == collector.DependencyResolutionActive; (deps.Resolver() != nil) != active {
+				t.Errorf("resolver = %v, want one exactly when resolution is active", deps.Resolver())
+			}
+			if asked, _ := hangingIndexerCalls(t, state, "project-context"); len(asked) != tt.asked {
+				t.Errorf("project-context was asked %d times, want %d", len(asked), tt.asked)
+			}
+		})
 	}
 }
 

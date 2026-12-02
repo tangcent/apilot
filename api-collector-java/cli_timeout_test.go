@@ -26,12 +26,36 @@ import (
 const (
 	hangingIndexerDirEnv  = "APILOT_FAKE_INDEXER_DIR"
 	hangingIndexerHangEnv = "APILOT_FAKE_INDEXER_HANG"
-	// With the next one set the project is cold: the first project-context
-	// answers at once with the declared view of a root that declares no
-	// dependency itself, as the indexer answers before it has resolved the
-	// tree. The calls after it read the tree, and hang if project-context does.
-	hangingIndexerColdEnv = "APILOT_FAKE_INDEXER_COLD"
 )
+
+// coldTree is the declared view the indexer answers a root that declares no
+// dependency itself with, before it has resolved the tree.
+const coldTree = `{"kind":"maven","tree":"declared","declared":[]}`
+
+// setHangingIndexerTrees makes the fake answer its first project-context calls
+// with trees, in turn, as the indexer answers a project whose tree is not
+// resolved yet, or could not be. The calls after them go as the others do, and
+// hang if project-context does.
+func setHangingIndexerTrees(t *testing.T, state string, trees ...string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(state, "trees"), []byte(strings.Join(trees, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// hangingIndexerTree returns the answer setHangingIndexerTrees gave the nth
+// project-context call, if it gave one.
+func hangingIndexerTree(dir string, n int) (string, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "trees"))
+	if err != nil {
+		return "", false
+	}
+	trees := strings.Split(string(data), "\n")
+	if n < 1 || n > len(trees) {
+		return "", false
+	}
+	return trees[n-1], true
+}
 
 const timeoutPageSource = `package com.example.lib;
 
@@ -89,9 +113,11 @@ func runHangingIndexer(dir string, args []string) int {
 		command, identifier = args[0], args[1]
 	}
 	hangingIndexerLog(dir, command, identifier)
-	if command == "project-context" && os.Getenv(hangingIndexerColdEnv) != "" && hangingIndexerLogged(dir, command) == 1 {
-		fmt.Println(`{"kind":"maven","tree":"declared","declared":[]}`)
-		return 0
+	if command == "project-context" {
+		if tree, ok := hangingIndexerTree(dir, hangingIndexerLogged(dir, command)); ok {
+			fmt.Println(tree)
+			return 0
+		}
 	}
 	if os.Getenv(hangingIndexerHangEnv) == command {
 		time.Sleep(time.Hour)
@@ -262,7 +288,7 @@ func TestSetupDependencies_AnAggregatorWhoseTreeIsNeverReadStillResolvesClasses(
 	dir := t.TempDir()
 	writePom(t, dir, pomAggregator)
 	state := installHangingIndexer(t, "project-context")
-	t.Setenv(hangingIndexerColdEnv, "1")
+	setHangingIndexerTrees(t, state, coldTree)
 	// Long enough for the fake to start and answer the first call on a slow
 	// machine.
 	useRealIndexerWithTimeouts(t, time.Minute, 10*time.Second)
