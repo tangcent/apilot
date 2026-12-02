@@ -194,7 +194,10 @@ type projectContextJSON struct {
 // view: the indexer resolves the full tree before it exits and caches it per
 // build file, so a second call reads it. Every later class lookup then pins
 // versions against the full tree, which is what a multi-module project needs:
-// its root build file usually declares nothing itself.
+// its root build file usually declares nothing itself. For the same reason a
+// second call that fails is an error, not the declared view: on such a root
+// that view lists no dependency, and would make a project that has them look
+// like one that has none.
 func LoadProjectContext(projectPath string) (ProjectContext, error) {
 	return loadProjectContext(runCLI, projectPath)
 }
@@ -205,9 +208,7 @@ func loadProjectContext(run runner, projectPath string) (ProjectContext, error) 
 		return ctx, err
 	}
 	if ctx.Kind != "none" && ctx.Tree == "declared" && ctx.ResolveError == "" {
-		if again, err := queryProjectContext(run, projectPath); err == nil {
-			ctx = again
-		}
+		return queryProjectContext(run, projectPath)
 	}
 	return ctx, nil
 }

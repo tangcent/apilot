@@ -26,6 +26,11 @@ import (
 const (
 	hangingIndexerDirEnv  = "APILOT_FAKE_INDEXER_DIR"
 	hangingIndexerHangEnv = "APILOT_FAKE_INDEXER_HANG"
+	// With the next one set the project is cold: the first project-context
+	// answers at once with the declared view of a root that declares no
+	// dependency itself, as the indexer answers before it has resolved the
+	// tree. The calls after it read the tree, and hang if project-context does.
+	hangingIndexerColdEnv = "APILOT_FAKE_INDEXER_COLD"
 )
 
 const timeoutPageSource = `package com.example.lib;
@@ -61,6 +66,18 @@ func hangingIndexerLog(dir, command, identifier string) {
 	fmt.Fprintf(f, "%d %s %s\n", os.Getpid(), command, identifier)
 }
 
+// hangingIndexerLogged returns how many calls of command the fake has logged.
+func hangingIndexerLogged(dir, command string) int {
+	data, _ := os.ReadFile(filepath.Join(dir, "log"))
+	n := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && fields[1] == command {
+			n++
+		}
+	}
+	return n
+}
+
 func runHangingIndexer(dir string, args []string) int {
 	command, identifier := "", ""
 	switch {
@@ -72,6 +89,10 @@ func runHangingIndexer(dir string, args []string) int {
 		command, identifier = args[0], args[1]
 	}
 	hangingIndexerLog(dir, command, identifier)
+	if command == "project-context" && os.Getenv(hangingIndexerColdEnv) != "" && hangingIndexerLogged(dir, command) == 1 {
+		fmt.Println(`{"kind":"maven","tree":"declared","declared":[]}`)
+		return 0
+	}
 	if os.Getenv(hangingIndexerHangEnv) == command {
 		time.Sleep(time.Hour)
 	}
@@ -226,6 +247,59 @@ func TestSetupDependencies_AProjectContextThatNeverAnswersIsReportedAndClassesAr
 		t.Errorf("explore was asked %d times, want the one class", len(explored))
 	}
 	for _, pid := range pids {
+		if processRunning(pid) {
+			t.Errorf("the project-context that timed out (process %d) is still running", pid)
+		}
+	}
+}
+
+// A root that aggregates modules declares no dependency itself, so the first
+// answer for it, given before the tree is resolved, lists none. When the call
+// that reads the tree never answers, the root is not taken for a project
+// without dependencies: the tree is reported as unreadable, and the classes of
+// its modules are still looked up.
+func TestSetupDependencies_AnAggregatorWhoseTreeIsNeverReadStillResolvesClasses(t *testing.T) {
+	dir := t.TempDir()
+	writePom(t, dir, pomAggregator)
+	state := installHangingIndexer(t, "project-context")
+	t.Setenv(hangingIndexerColdEnv, "1")
+	// Long enough for the fake to start and answer the first call on a slow
+	// machine.
+	useRealIndexerWithTimeouts(t, time.Minute, 10*time.Second)
+
+	deps := SetupDependencies(dir, false)
+	defer deps.Close()
+
+	// The cold answer, then the call that was ended. A machine so busy that the
+	// first call ran out of time too never got to the second.
+	asked, pids := hangingIndexerCalls(t, state, "project-context")
+	if len(asked) < 2 {
+		t.Skip("the first project-context did not answer in time: a machine too busy for this test")
+	}
+	if len(asked) > 2 {
+		t.Errorf("project-context was asked %d times, want twice", len(asked))
+	}
+
+	dr := deps.Resolution()
+	if dr.State != collector.DependencyResolutionActive {
+		t.Fatalf("state = %q, want active: the modules have dependencies, only their tree is unknown", dr.State)
+	}
+	want := "maven-indexer-cli could not read the project's dependency tree (maven-indexer-cli project-context did not finish within 10s): types may come from a version other than the one the project uses"
+	if dr.Detail != want {
+		t.Errorf("detail = %q\nwant     %q", dr.Detail, want)
+	}
+
+	if class := deps.Resolver().ResolveClass("com.example.lib.Page"); class == nil {
+		t.Error("a class was not read after the tree could not be read")
+	}
+	if len(deps.Resolution().Failed) != 0 {
+		t.Errorf("failed = %q: a slow project-context is not a failed lookup", deps.Resolution().Failed)
+	}
+	if explored, _ := hangingIndexerCalls(t, state, "explore"); len(explored) != 1 {
+		t.Errorf("explore was asked %d times, want the one class", len(explored))
+	}
+	// The first call exited with its answer; the second was ended.
+	for _, pid := range pids[1:] {
 		if processRunning(pid) {
 			t.Errorf("the project-context that timed out (process %d) is still running", pid)
 		}
