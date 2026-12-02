@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -82,7 +83,8 @@ func timeoutFor(args []string) time.Duration {
 // stuck process cannot be told from one that is about to print more, so the
 // output comes back with the error and the callers take the error as the
 // answer. A CLI that exits with a status other than 0 is an error that ends
-// with the last line it printed to standard error.
+// with the last line it printed to standard error, also when a process it
+// started holds the output past the deadline: the CLI itself finished in time.
 func runCLI(args ...string) ([]byte, error) {
 	return runCLIContext(context.Background(), timeoutFor(args), args...)
 }
@@ -93,7 +95,14 @@ func runCLIContext(ctx context.Context, timeout time.Duration, args ...string) (
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliName, args...)
-	cmd.Cancel = func() error { return endProcessTree(cmd.Process) }
+	// Cancel is called only when ctx ends before the CLI is seen to exit, so
+	// interrupted tells a CLI the deadline ended from one that exited in time
+	// and left a process that holds the output past the deadline.
+	var interrupted atomic.Bool
+	cmd.Cancel = func() error {
+		interrupted.Store(true)
+		return endProcessTree(cmd.Process)
+	}
 	cmd.WaitDelay = cliWaitDelay
 
 	out, err := cmd.Output()
@@ -102,7 +111,7 @@ func runCLIContext(ctx context.Context, timeout time.Duration, args ...string) (
 		// holds the output open, and is not what the call waits for.
 		return out, nil
 	}
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if err != nil && interrupted.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return out, &timeoutError{command: cliCommand(args), timeout: timeout}
 	}
 	var exitErr *exec.ExitError

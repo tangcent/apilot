@@ -27,9 +27,13 @@ import (
 //	tree              starts a grandchild that holds its output, then hangs
 //	leave-grandchild  prints an answer, starts a grandchild that holds its
 //	                  output, and exits 0
+//	fail-leave-grandchild
+//	                  starts a grandchild that holds its output, writes progress
+//	                  and an error to stderr, and exits 1
 //
 // The pids of the processes it starts, and its own once it runs, are written to
-// files in helperDirEnv.
+// files in helperDirEnv; the modes that leave a grandchild write exited.pid as
+// they exit.
 const (
 	helperModeEnv = "APILOT_FAKE_CLI_MODE"
 	helperDirEnv  = "APILOT_FAKE_CLI_DIR"
@@ -85,6 +89,13 @@ func runHelperCLI(mode string) {
 	case "leave-grandchild":
 		fmt.Println(helperAnswer)
 		startGrandchild()
+		writePid("exited.pid", os.Getpid())
+	case "fail-leave-grandchild":
+		startGrandchild()
+		fmt.Fprintln(os.Stderr, "progress: reading the index")
+		fmt.Fprintln(os.Stderr, "error: the index is locked")
+		writePid("exited.pid", os.Getpid())
+		os.Exit(1)
 	}
 }
 
@@ -357,6 +368,96 @@ func TestRunCLI_AFinishedCallIsNotHeldByAGrandchildThatKeepsTheOutput(t *testing
 		}
 	case <-time.After(60 * time.Second):
 		t.Fatal("the call is still waiting for a grandchild that holds the output")
+	}
+}
+
+// passableDeadline is a context whose deadline passes when pass is called, so
+// that a test can let it pass at a given point of a call instead of guessing
+// how long the fake CLI takes to start.
+type passableDeadline struct {
+	context.Context
+	done chan struct{}
+}
+
+func newPassableDeadline() *passableDeadline {
+	return &passableDeadline{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *passableDeadline) pass()                 { close(c.done) }
+func (c *passableDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *passableDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A CLI that exits before its deadline has finished, even when a grandchild
+// holds its output past the deadline: the call is answered by how the CLI
+// exited. A CLI that failed keeps its exit status and the last line of stderr,
+// so that the caller falls back as it does for any failed call, instead of
+// taking the indexer for stuck.
+func TestRunCLI_ACLIThatExitedBeforeItsDeadlineIsNotATimeout(t *testing.T) {
+	for _, tt := range []struct {
+		mode  string
+		check func(t *testing.T, out []byte, err error)
+	}{
+		{"leave-grandchild", func(t *testing.T, out []byte, err error) {
+			if err != nil || strings.TrimSpace(string(out)) != helperAnswer {
+				t.Errorf("output %q, err %v; want the answer of the CLI that exited", out, err)
+			}
+		}},
+		{"fail-leave-grandchild", func(t *testing.T, out []byte, err error) {
+			var exitErr *exec.ExitError
+			if isTimeout(err) || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+				t.Fatalf("err = %v, want the CLI's exit status", err)
+			}
+			if !strings.HasSuffix(err.Error(), ": error: the index is locked") {
+				t.Errorf("err = %q, want it to end with the last line of stderr", err)
+			}
+		}},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			state := installFakeCLI(t, tt.mode)
+			killLater(t, state, "grandchild.pid")
+			// Longer than the test waits before it lets the deadline pass, so the
+			// call still waits for the output then.
+			origDelay := cliWaitDelay
+			cliWaitDelay = 5 * time.Second
+			t.Cleanup(func() { cliWaitDelay = origDelay })
+
+			deadline := newPassableDeadline()
+			type result struct {
+				out []byte
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				out, err := runCLIContext(deadline, time.Hour, "--json", "explore", "com.example.Foo")
+				done <- result{out, err}
+			}()
+
+			// The CLI has exited, its grandchild holds the output, and the call has
+			// seen the exit by the time the deadline passes.
+			readPid(t, state, "exited.pid")
+			time.Sleep(time.Second)
+			select {
+			case res := <-done:
+				t.Fatalf("the call returned before its deadline (output %q, err %v): nothing held the output", res.out, res.err)
+			default:
+			}
+			deadline.pass()
+
+			select {
+			case res := <-done:
+				tt.check(t, res.out, res.err)
+			case <-time.After(60 * time.Second):
+				t.Fatal("the call is still waiting for a grandchild that holds the output")
+			}
+		})
 	}
 }
 
