@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,6 +56,85 @@ func TestServeSession_ARequestThatIsNeverAnsweredIsEndedAtItsDeadline(t *testing
 	})
 	if n := ts.startCount(); n != 1 {
 		t.Errorf("serve started %d times, want once", n)
+	}
+}
+
+// bigClass is a name longer than the buffer of a pipe on any platform, so that
+// a request for it waits until the process reads it.
+var bigClass = "com.example." + strings.Repeat("Big", 1<<20)
+
+// A process that stops reading its input holds a request larger than the pipe
+// takes, as surely as one that does not answer holds the reply: the deadline
+// covers sending the request too. The process is ended at it, and so is the
+// write that waits for it.
+func TestServeSession_ARequestThatIsNeverReadIsEndedAtItsDeadline(t *testing.T) {
+	ts := newTestSession(t, "deaf")
+	setTimeouts(t, 100*time.Millisecond, time.Hour)
+	before := askGoroutines()
+	ts.within(t, 60*time.Second, func() {
+		start := time.Now()
+		out, err := ts.Run(exploreCall(bigClass)...)
+		took := time.Since(start)
+
+		if !isTimeout(err) {
+			t.Fatalf("out %q, err %v; want a timeout", truncate(out), err)
+		}
+		if want := "maven-indexer-cli explore did not finish within 100ms"; err.Error() != want {
+			t.Errorf("err = %q, want %q", err, want)
+		}
+		// The process would run for an hour; the call returns because it is ended.
+		if took > 30*time.Second {
+			t.Errorf("the request took %v, want it to end at its deadline of 100ms", took)
+		}
+		if n := ts.fallbackCount(); n != 0 {
+			t.Errorf("the request that ran out of time was asked again of the fallback (%d calls)", n)
+		}
+		if ts.proc != nil || !isTimeout(ts.broken) {
+			t.Errorf("proc = %v, broken = %v; want the process gone and the session broken by the timeout", ts.proc, ts.broken)
+		}
+	})
+	ts.seen.Lock()
+	cmds := ts.cmds
+	ts.seen.Unlock()
+	if len(cmds) != 1 || cmds[0].ProcessState == nil {
+		t.Error("the process that never read its input is still running")
+	}
+	// The write that waited for the process returned once it was ended.
+	deadline := time.Now().Add(30 * time.Second)
+	for askGoroutines() > before {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d goroutines of the request are still running", askGoroutines()-before)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A process that ends while a request waits to be sent has died, as one that
+// ends at any other time: the session falls back.
+func TestServeSession_AProcessThatEndsWhileARequestIsSentIsReplacedByTheFallback(t *testing.T) {
+	ts := newTestSession(t, "no-serve")
+	ts.within(t, 60*time.Second, func() {
+		ts.askFallback(t, bigClass)
+		ts.askFallback(t, "com.example.B")
+	})
+	if n := ts.startCount(); n != 1 {
+		t.Errorf("serve started %d times, want once", n)
+	}
+	if ts.broken == nil || !strings.Contains(ts.broken.Error(), "unknown command 'serve'") {
+		t.Errorf("broken = %v, want what the CLI said", ts.broken)
+	}
+}
+
+// askGoroutines counts the goroutines that requests of a session started and
+// that have not returned.
+func askGoroutines() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), "created by github.com/tangcent/apilot/api-collector-java/maven.(*ServeSession).ask")
+		}
+		buf = make([]byte, 2*len(buf))
 	}
 }
 

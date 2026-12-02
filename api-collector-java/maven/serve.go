@@ -45,10 +45,11 @@ const exitWait = 2 * time.Second
 // broken for good: the process is ended, serve is not started again, and the
 // calls are answered one process at a time, as they were before serve.
 //
-// A request is given the time a one-shot call of its command is (timeoutFor). A
-// request that is not answered in time breaks the session too, but is not asked
-// of the fallback: the caller gets the timeout error that a one-shot call that
-// did not finish gets, so that it treats a stuck indexer as it does then.
+// A request is given the time a one-shot call of its command is (timeoutFor),
+// sending it included. A request that is not answered in time breaks the
+// session too, but is not asked of the fallback: the caller gets the timeout
+// error that a one-shot call that did not finish gets, so that it treats a stuck
+// indexer as it does then.
 //
 // A ServeSession is safe for concurrent use; calls are answered one at a time.
 type ServeSession struct {
@@ -197,30 +198,39 @@ func (s *ServeSession) ask(request serveRequest, timeout time.Duration) ([]byte,
 	if err != nil {
 		return nil, failure("%s serve: encoding the request: %w", cliName, err)
 	}
-	if _, err := p.stdin.Write(append(line, '\n')); err != nil {
-		return nil, p.failure("sending a request", err)
-	}
 
-	// A read of the output cannot be given a deadline on every platform, so it
-	// is made apart from the wait. The goroutine ends when the line is read, or,
-	// for a process that is ended, when its output closes; the reply is buffered
-	// so that it never waits for a reader that has gone.
+	// Neither a write to the input nor a read of the output can be given a
+	// deadline on every platform, so both are made apart from the wait, which
+	// starts before the request is sent: a process that stops reading holds a
+	// request larger than the pipe takes as surely as one that does not answer
+	// holds the reply. The goroutine ends when the line is read, or, for a
+	// process that is ended, when its input or output closes; the reply is
+	// buffered so that it never waits for a reader that has gone.
 	type reply struct {
 		raw []byte
 		err error
+		// sent is false when the request could not be sent.
+		sent bool
 	}
 	replies := make(chan reply, 1)
-	go func() {
-		raw, err := p.answers.ReadBytes('\n')
-		replies <- reply{raw, err}
-	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	go func() {
+		if _, err := p.stdin.Write(append(line, '\n')); err != nil {
+			replies <- reply{err: err}
+			return
+		}
+		raw, err := p.answers.ReadBytes('\n')
+		replies <- reply{raw: raw, err: err, sent: true}
+	}()
 	var received reply
 	select {
 	case received = <-replies:
 	case <-timer.C:
 		return nil, &timeoutError{command: request.Command, timeout: timeout}
+	}
+	if !received.sent {
+		return nil, p.failure("sending a request", received.err)
 	}
 	raw, err := received.raw, received.err
 	if err != nil {
@@ -293,7 +303,8 @@ func (s *ServeSession) abandonProcess() {
 	}
 	s.proc = nil
 	// A read that waits for an answer ends with the process, or, where a pipe
-	// can be given a deadline, now; where it cannot, this does nothing.
+	// can be given a deadline, now; where it cannot, this does nothing. A write
+	// that waits for the process to read its input ends with the process too.
 	p.stdout.SetReadDeadline(time.Now())
 	endProcessTree(p.cmd.Process)
 	p.stdin.Close()
