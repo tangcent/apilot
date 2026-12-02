@@ -23,6 +23,14 @@ var closeGrace = 5 * time.Second
 // already ending to finish, so that the last thing it printed is known.
 const exitWait = 2 * time.Second
 
+// lateAnswerWait bounds how long a request waits, once its process has ended,
+// for an answer the process wrote before it ended: a process it started may
+// hold the output open, so that the read does not end with it.
+const lateAnswerWait = time.Second
+
+// errEnded is why a request failed whose process ended without answering it.
+var errEnded = errors.New("the process ended without answering")
+
 // ServeSession reaches the indexer through one long-running
 // `maven-indexer-cli serve` process instead of one process per call.
 //
@@ -226,6 +234,13 @@ func (s *ServeSession) ask(request serveRequest, timeout time.Duration) ([]byte,
 	var received reply
 	select {
 	case received = <-replies:
+	case <-p.exited:
+		// The process ended, and the read may not end with it.
+		select {
+		case received = <-replies:
+		case <-time.After(lateAnswerWait):
+			return nil, p.failure("waiting for an answer", errEnded)
+		}
 	case <-timer.C:
 		return nil, &timeoutError{command: request.Command, timeout: timeout}
 	}

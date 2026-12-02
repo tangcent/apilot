@@ -125,6 +125,36 @@ func TestServeSession_AProcessThatEndsWhileARequestIsSentIsReplacedByTheFallback
 	}
 }
 
+// A process that ends without answering has died, even when a process it
+// started keeps its output open, so that the end of the output never comes:
+// the call is answered by the fallback, as it is for any process that dies, and
+// is not taken for a stuck indexer once its deadline passes.
+func TestServeSession_AProcessThatEndsWhileAChildHoldsItsOutputIsReplacedByTheFallback(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	ts := newTestSession(t, "echo", helperDieAfterEnv+"=1", helperPidFileEnv+"="+pidFile)
+	ts.within(t, 120*time.Second, func() {
+		// The first request leaves a child that holds the output; the second
+		// finds the process ending.
+		ts.ask(t, "spawn-child")
+		killLater(t, dir, "pid.child")
+		setTimeouts(t, 30*time.Second, time.Hour)
+
+		start := time.Now()
+		ts.askFallback(t, "com.example.B")
+		if took := time.Since(start); took >= 30*time.Second {
+			t.Errorf("the call took %v, its whole deadline", took)
+		}
+		ts.askFallback(t, "com.example.C")
+	})
+	if ts.broken == nil || isTimeout(ts.broken) || !strings.Contains(ts.broken.Error(), "serve crashed") {
+		t.Errorf("broken = %v, want the end of the process, with the last line it printed", ts.broken)
+	}
+	if n := ts.startCount(); n != 1 {
+		t.Errorf("serve started %d times, want once", n)
+	}
+}
+
 // askGoroutines counts the goroutines that requests of a session started and
 // that have not returned.
 func askGoroutines() int {
