@@ -495,6 +495,84 @@ func TestRunCLI_TheWholeTreeOfAHungCLIIsEnded(t *testing.T) {
 	}
 }
 
+// The wait delay of a call starts only once Cancel has returned, so a taskkill
+// that never returns would hold the call for ever. A taskkill that does not end
+// the tree in its time is ended itself, and the process is ended alone, as it
+// is when taskkill fails.
+func TestEndProcessTree_ATaskkillThatDoesNotEndTheTreeFallsBackToTheProcess(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("taskkill is used on Windows only")
+	}
+	for _, tt := range []struct {
+		name     string
+		taskkill func(ctx context.Context, state string) *exec.Cmd
+		// atLeast is how long ending the process takes at least.
+		atLeast time.Duration
+	}{
+		{"a taskkill that never returns", func(ctx context.Context, state string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperCLI")
+			cmd.Env = append(os.Environ(), helperModeEnv+"=hang", helperDirEnv+"="+state)
+			return cmd
+		}, time.Second},
+		{"a taskkill that fails", func(ctx context.Context, state string) *exec.Cmd {
+			return exec.CommandContext(ctx, "cmd", "/c", "exit 1")
+		}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var taskkills []*exec.Cmd
+			state := t.TempDir()
+			origCommand, origTimeout := taskkillCommand, taskkillTimeout
+			taskkillCommand = func(ctx context.Context, pid int) *exec.Cmd {
+				cmd := tt.taskkill(ctx, state)
+				taskkills = append(taskkills, cmd)
+				return cmd
+			}
+			taskkillTimeout = time.Second
+			t.Cleanup(func() { taskkillCommand, taskkillTimeout = origCommand, origTimeout })
+
+			// The process to end: the test binary, playing a CLI that hangs.
+			cli := exec.Command(os.Args[0], "-test.run=TestHelperCLI")
+			cli.Env = append(os.Environ(), helperModeEnv+"=hang", helperDirEnv+"="+t.TempDir())
+			if err := cli.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() {
+				cli.Wait()
+				close(exited)
+			}()
+			t.Cleanup(func() {
+				cli.Process.Kill()
+				<-exited
+			})
+
+			start := time.Now()
+			ended := make(chan error, 1)
+			go func() { ended <- endProcessTree(cli.Process) }()
+			select {
+			case err := <-ended:
+				if err != nil {
+					t.Errorf("endProcessTree: %v", err)
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatal("endProcessTree is still waiting for taskkill")
+			}
+			if took := time.Since(start); took < tt.atLeast {
+				t.Errorf("endProcessTree returned after %v, before taskkill was given its %v", took, tt.atLeast)
+			}
+
+			select {
+			case <-exited:
+			case <-time.After(30 * time.Second):
+				t.Error("the process is still running")
+			}
+			if len(taskkills) != 1 || taskkills[0].ProcessState == nil {
+				t.Errorf("taskkill was run %d times, or is still running", len(taskkills))
+			}
+		})
+	}
+}
+
 func TestQueryProjectContext_ATimeoutIsReportedAsItIs(t *testing.T) {
 	timeout := &timeoutError{command: "project-context", timeout: 5 * time.Minute}
 	calls := 0
