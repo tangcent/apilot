@@ -1,3 +1,14 @@
+## [0.1.5] - 2026-12-03
+
+### Fixed
+-  end indexer calls that do not finish (#246)
+
+### Improved
+- perf: read dependency classes through one long-running indexer process (#248)
+- chore(ci): remove npm publish from release workflow (#244)
+
+---
+
 ## [0.1.4] - 2026-11-29
 
 ### Added
