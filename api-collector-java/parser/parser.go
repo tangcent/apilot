@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
@@ -30,13 +31,15 @@ type ParserOptions struct {
 	LogLevel LogLevel
 }
 
+// readFile reads a source file. A variable so that a test can have a file
+// fail to read.
+var readFile = os.ReadFile
+
 // NewParser creates a new Java parser.
 func NewParser(opts ParserOptions) (*Parser, error) {
-	p := tree_sitter.NewParser()
-	language := tree_sitter.NewLanguage(java.Language())
-
-	if err := p.SetLanguage(language); err != nil {
-		return nil, fmt.Errorf("failed to set language: %w", err)
+	p, err := newJavaParser()
+	if err != nil {
+		return nil, err
 	}
 
 	cache, err := NewCache(opts.CacheDir)
@@ -51,11 +54,32 @@ func NewParser(opts ParserOptions) (*Parser, error) {
 	}, nil
 }
 
+// newJavaParser creates a tree-sitter parser for the Java grammar.
+func newJavaParser() (*tree_sitter.Parser, error) {
+	p := tree_sitter.NewParser()
+	if err := p.SetLanguage(tree_sitter.NewLanguage(java.Language())); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("failed to set language: %w", err)
+	}
+	return p, nil
+}
+
+// newWorker creates a parser for one worker of a parallel parse. It owns its
+// tree-sitter parser, which is not safe for concurrent use, and shares p's
+// cache and logger, which are.
+func (p *Parser) newWorker() (*Parser, error) {
+	tp, err := newJavaParser()
+	if err != nil {
+		return nil, err
+	}
+	return &Parser{parser: tp, cache: p.cache, logger: p.logger}, nil
+}
+
 // ParseFile parses a single Java file with caching.
 func (p *Parser) ParseFile(path string) (*ParseResult, error) {
 	p.logger.Debug("Parsing file: %s", path)
 
-	source, err := os.ReadFile(path)
+	source, err := readFile(path)
 	if err != nil {
 		return &ParseResult{FilePath: path, Error: fmt.Errorf("failed to read file: %w", err)}, err
 	}
@@ -108,7 +132,9 @@ func (p *Parser) ParseSource(source []byte) ([]Class, error) {
 	return extractAllClasses(tree, source)
 }
 
-// ParseDirectory parses all Java files in a directory sequentially.
+// ParseDirectory parses all Java files in a directory, as many at a time as
+// there are CPUs to run them. Every export parses the whole project, so this is
+// a fixed cost of each run.
 func (p *Parser) ParseDirectory(dir string) ([]ParseResult, error) {
 	p.logger.Info("Parsing directory: %s", dir)
 
@@ -125,13 +151,7 @@ func (p *Parser) ParseDirectory(dir string) ([]ParseResult, error) {
 
 	p.logger.Info("Found %d Java files", len(javaFiles))
 
-	results := make([]ParseResult, 0, len(javaFiles))
-	for _, file := range javaFiles {
-		result, _ := p.ParseFile(file)
-		results = append(results, *result)
-	}
-
-	return results, nil
+	return p.parseFiles(javaFiles, runtime.GOMAXPROCS(0)), nil
 }
 
 // ParseDirectoryParallel parses all Java files in a directory using a worker pool.
@@ -151,50 +171,59 @@ func (p *Parser) ParseDirectoryParallel(dir string, workers int) ([]ParseResult,
 
 	p.logger.Info("Found %d Java files", len(javaFiles))
 
-	fileChan := make(chan string, len(javaFiles))
-	resultChan := make(chan ParseResult, len(javaFiles))
-	var wg sync.WaitGroup
-
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func(workerID int) {
-			defer wg.Done()
-
-			// Each worker needs its own parser (tree-sitter is not thread-safe)
-			wp, err := NewParser(ParserOptions{
-				CacheDir: p.cache.cacheDir,
-				LogLevel: p.logger.level,
-			})
-			if err != nil {
-				p.logger.Error("Worker %d: failed to create parser: %v", workerID, err)
-				return
-			}
-			defer wp.Close()
-
-			for file := range fileChan {
-				result, _ := wp.ParseFile(file)
-				resultChan <- *result
-			}
-		}(i)
-	}
-
-	for _, file := range javaFiles {
-		fileChan <- file
-	}
-	close(fileChan)
-
-	go func() {
-		wg.Wait()
-		close(resultChan)
-	}()
-
-	results := make([]ParseResult, 0, len(javaFiles))
-	for result := range resultChan {
-		results = append(results, result)
-	}
+	results := p.parseFiles(javaFiles, workers)
 
 	p.logger.Info("Parsed %d files (%d with errors)", len(results), countErrors(results))
 	return results, nil
+}
+
+// parseFiles parses files with up to workers parsers at a time and returns one
+// result per file, in the order of files, whichever worker finishes first.
+func (p *Parser) parseFiles(files []string, workers int) []ParseResult {
+	results := make([]ParseResult, len(files))
+	if workers > len(files) {
+		workers = len(files)
+	}
+	if workers <= 1 {
+		for i, file := range files {
+			result, _ := p.ParseFile(file)
+			results[i] = *result
+		}
+		return results
+	}
+
+	jobs := make(chan int, len(files))
+	for i := range files {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			// p serves the first worker; every other worker has a parser of
+			// its own.
+			wp := p
+			if w > 0 {
+				var err error
+				if wp, err = p.newWorker(); err != nil {
+					// p loaded the same grammar, so this does not happen in
+					// practice; the other workers take the files.
+					p.logger.Warn("Worker %d: failed to create parser: %v", w, err)
+					return
+				}
+				defer wp.Close()
+			}
+			for i := range jobs {
+				result, _ := wp.ParseFile(files[i])
+				results[i] = *result
+			}
+		}(w)
+	}
+	wg.Wait()
+	return results
 }
 
 // Close releases parser resources.
