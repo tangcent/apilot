@@ -1,3 +1,16 @@
+## [0.1.5] - 2026-12-04
+
+### Fixed
+- end indexer calls that do not finish (#246)
+
+### Improved
+- perf: let tree-sitter allocate with the C library directly (#253)
+- perf: parse the Java and Kotlin sources of a project in parallel (#252)
+- perf: read dependency classes through one long-running indexer process (#248)
+- chore(ci): remove npm publish from release workflow (#244)
+
+---
+
 ## [0.1.4] - 2026-11-29
 
 ### Added
