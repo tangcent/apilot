@@ -8,7 +8,7 @@ require (
 	github.com/tangcent/apilot/api-collector v0.0.0
 	github.com/tangcent/apilot/api-docmeta v0.0.0
 	github.com/tangcent/apilot/api-model v0.0.0
-	github.com/tree-sitter/go-tree-sitter v0.25.0
+	github.com/tree-sitter/go-tree-sitter v0.24.1-0.20251112173626-72007cfc03d1
 	github.com/tree-sitter/tree-sitter-python v0.23.6
 )
 
