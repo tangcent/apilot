@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	kotlin "github.com/tree-sitter-grammars/tree-sitter-kotlin/bindings/go"
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
@@ -15,6 +17,10 @@ import (
 type Parser struct {
 	parser *tree_sitter.Parser
 }
+
+// readFile reads a source file. A variable so that a test can have a file
+// fail to read.
+var readFile = os.ReadFile
 
 // NewParser creates a Kotlin parser.
 func NewParser() (*Parser, error) {
@@ -34,7 +40,7 @@ func (p *Parser) Close() {
 
 // ParseFile parses one .kt file.
 func (p *Parser) ParseFile(path string) (*ParseResult, error) {
-	source, err := os.ReadFile(path)
+	source, err := readFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
@@ -66,7 +72,27 @@ func (p *Parser) ParseSource(path string, source []byte) (*ParseResult, error) {
 
 // ParseDirectory parses every .kt file under dir. Build output and dependency
 // directories are skipped so a Gradle project does not export generated code.
+// The files are parsed as many at a time as there are CPUs to run them: every
+// export parses the whole project, so this is a fixed cost of each run.
 func (p *Parser) ParseDirectory(dir string) ([]ParseResult, error) {
+	return p.parseDirectory(dir, runtime.GOMAXPROCS(0))
+}
+
+// parseDirectory is ParseDirectory with up to workers files parsed at a time.
+func (p *Parser) parseDirectory(dir string, workers int) ([]ParseResult, error) {
+	files, err := findKotlinFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, &NoKotlinSourcesError{Dir: dir}
+	}
+	return p.parseFiles(files, workers)
+}
+
+// findKotlinFiles returns the .kt files under dir, sorted, outside the
+// directories skipDir names.
+func findKotlinFiles(dir string) ([]string, error) {
 	var files []string
 	err := filepath.Walk(dir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
@@ -87,17 +113,69 @@ func (p *Parser) ParseDirectory(dir string) ([]ParseResult, error) {
 		return nil, fmt.Errorf("walking %s: %w", dir, err)
 	}
 	sort.Strings(files)
-	if len(files) == 0 {
-		return nil, &NoKotlinSourcesError{Dir: dir}
+	return files, nil
+}
+
+// parseFiles parses files with up to workers parsers at a time. The results
+// keep the order of files, and the error is the one of the first file in that
+// order that fails, as when the files are parsed one after another.
+func (p *Parser) parseFiles(files []string, workers int) ([]ParseResult, error) {
+	if workers > len(files) {
+		workers = len(files)
+	}
+	if workers <= 1 {
+		results := make([]ParseResult, 0, len(files))
+		for _, file := range files {
+			result, err := p.ParseFile(file)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, *result)
+		}
+		return results, nil
 	}
 
-	results := make([]ParseResult, 0, len(files))
-	for _, file := range files {
-		result, parseErr := p.ParseFile(file)
-		if parseErr != nil {
-			return nil, parseErr
+	results := make([]ParseResult, len(files))
+	errs := make([]error, len(files))
+	jobs := make(chan int, len(files))
+	for i := range files {
+		jobs <- i
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			// A tree-sitter parser is not safe for concurrent use: p serves
+			// the first worker, and every other worker has a parser of its own.
+			wp := p
+			if w > 0 {
+				var err error
+				if wp, err = NewParser(); err != nil {
+					// p loaded the same grammar, so this does not happen in
+					// practice; the other workers take the files.
+					return
+				}
+				defer wp.Close()
+			}
+			for i := range jobs {
+				result, err := wp.ParseFile(files[i])
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				results[i] = *result
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
 		}
-		results = append(results, *result)
 	}
 	return results, nil
 }
