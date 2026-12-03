@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -272,4 +273,65 @@ func TestParser_ParseDirectoryParallel_EdgeCases(t *testing.T) {
 			t.Errorf("Expected an empty result, got %#v", got)
 		}
 	})
+}
+
+// A barrier in readFile proves two files are parsed at once: each read waits
+// until the other has started. A serial parse deadlocks, so the test fails it
+// with a timeout instead of hanging the suite.
+func TestParser_ParseDirectory_OverlapsFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeJavaFiles(t, dir, 2)
+
+	read := readFile
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	release := make(chan struct{})
+	readFile = func(path string) ([]byte, error) {
+		arrived.Done()
+		select {
+		case <-release:
+		case <-time.After(30 * time.Second):
+			return nil, errors.New("the second file was not read at the same time")
+		}
+		return read(path)
+	}
+	t.Cleanup(func() { readFile = read })
+
+	p := newQuietParser(t)
+	done := make(chan []ParseResult, 1)
+	go func() {
+		results, _ := p.ParseDirectory(dir)
+		done <- results
+	}()
+
+	wait := make(chan struct{})
+	go func() {
+		arrived.Wait()
+		close(wait)
+	}()
+	overlapped := true
+	select {
+	case <-wait:
+		close(release)
+	case <-time.After(3 * time.Second):
+		overlapped = false
+		close(release)
+	}
+
+	select {
+	case results := <-done:
+		if len(results) != 2 {
+			t.Fatalf("got %d results, want 2", len(results))
+		}
+		for i, result := range results {
+			if result.Error != nil {
+				t.Fatalf("result %d: %v", i, result.Error)
+			}
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("ParseDirectory did not finish")
+	}
+	if !overlapped {
+		t.Fatal("ParseDirectory did not read two files at once")
+	}
 }
