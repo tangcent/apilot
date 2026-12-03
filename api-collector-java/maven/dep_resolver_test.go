@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tangcent/apilot/api-collector-java/parser"
 )
@@ -559,6 +560,59 @@ func TestLoadProjectContext(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+// The declared view a cold project is first answered with is not an answer to
+// stop at: on a root that aggregates modules it lists no dependency at all. A
+// second call that fails, in whatever way, is the error of the whole load, so
+// that the tree is reported as unreadable instead of empty.
+func TestLoadProjectContext_ASecondCallThatFailsIsTheError(t *testing.T) {
+	declared := func(n int) []byte {
+		out, _ := json.Marshal(map[string]any{"kind": "maven", "tree": "declared", "declared": make([]map[string]string, n)})
+		return out
+	}
+	timeout := &timeoutError{command: "project-context", timeout: 5 * time.Minute}
+
+	for _, first := range []struct {
+		name   string
+		answer []byte
+	}{
+		{"no declared dependency, as on a root that aggregates modules", declared(0)},
+		{"declared dependencies", declared(2)},
+	} {
+		for _, second := range []struct {
+			name string
+			out  []byte
+			err  error
+			want string
+		}{
+			{"a timeout", nil, timeout, "maven-indexer-cli project-context did not finish within 5m0s"},
+			{"an exit status", nil, errors.New("exit status 1: error: the index is locked"), "maven-indexer-cli project-context: exit status 1: error: the index is locked"},
+			{"output that is not JSON", []byte("Resolving dependencies..."), nil, "maven-indexer-cli project-context: unexpected output: "},
+		} {
+			t.Run(first.name+", then "+second.name, func(t *testing.T) {
+				calls := 0
+				run := func(args ...string) ([]byte, error) {
+					calls++
+					if calls == 1 {
+						return first.answer, nil
+					}
+					return second.out, second.err
+				}
+
+				_, err := loadProjectContext(run, "/work/service")
+				if err == nil || !strings.HasPrefix(err.Error(), second.want) {
+					t.Fatalf("err = %v, want %q", err, second.want)
+				}
+				if isTimeout(second.err) && !isTimeout(err) {
+					t.Error("the timeout of the second call is no longer a timeout")
+				}
+				if calls != 2 {
+					t.Errorf("calls = %d, want 2", calls)
+				}
+			})
+		}
+	}
 }
 
 func TestDeclaresModules(t *testing.T) {
