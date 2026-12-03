@@ -7,7 +7,7 @@ require (
 	github.com/tangcent/apilot/api-collector-java v0.0.0
 	github.com/tangcent/apilot/api-model v0.0.0
 	github.com/tree-sitter-grammars/tree-sitter-kotlin v1.1.0
-	github.com/tree-sitter/go-tree-sitter v0.25.0
+	github.com/tree-sitter/go-tree-sitter v0.24.1-0.20251112173626-72007cfc03d1
 )
 
 require (
