@@ -3,9 +3,11 @@ package parser
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
@@ -233,14 +235,28 @@ func (p *Parser) Close() {
 	}
 }
 
-// findJavaFiles returns all .java files under dir.
+// findJavaFiles returns the .java files of the project under dir, in walk
+// order.
 func findJavaFiles(dir string) ([]string, error) {
+	return findSourceFiles(dir, ".java")
+}
+
+// findSourceFiles returns the files with extension ext under dir, in walk
+// order, leaving out the folders that hold no source of the project (see
+// skipSourceDir). dir itself is always entered.
+func findSourceFiles(dir, ext string) ([]string, error) {
 	var files []string
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() && filepath.Ext(path) == ".java" {
+		if d.IsDir() {
+			if path != dir && skipSourceDir(path, d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) == ext {
 			files = append(files, path)
 		}
 		return nil
@@ -249,6 +265,39 @@ func findJavaFiles(dir string) ([]string, error) {
 		return nil, fmt.Errorf("failed to walk directory: %w", err)
 	}
 	return files, nil
+}
+
+// skipSourceDir reports whether the folder at path, named name, holds no
+// source of the project: version control and IDE folders, other tools'
+// packages, the IDE's build output (the folders the Kotlin collector skips),
+// and the build output of a module except its generated sources
+// (target/generated-sources, build/generated, ...), which the build compiles
+// with the project.
+func skipSourceDir(path, name string) bool {
+	switch name {
+	case ".git", ".gradle", ".idea", ".kotlin", "out", "node_modules":
+		return true
+	}
+	return isBuildOutput(filepath.Dir(path)) && !strings.HasPrefix(name, "generated")
+}
+
+// isBuildOutput reports whether dir is the build output of a module: a target
+// folder next to a pom.xml, or a build folder next to a Gradle build script. A
+// package that happens to be named target or build is not.
+func isBuildOutput(dir string) bool {
+	module := filepath.Dir(dir)
+	switch filepath.Base(dir) {
+	case "target":
+		return isFile(filepath.Join(module, "pom.xml"))
+	case "build":
+		return isFile(filepath.Join(module, "build.gradle")) || isFile(filepath.Join(module, "build.gradle.kts"))
+	}
+	return false
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // KotlinOnlyError reports a directory that contains Kotlin sources but no
@@ -267,25 +316,17 @@ func (e *KotlinOnlyError) Error() string {
 		e.Dir, e.KotlinFiles)
 }
 
-// checkKotlinOnly returns a *KotlinOnlyError when dir contains .kt files.
-// It is called when a directory scan produced no Java files so a Kotlin-only
-// project fails loudly instead of returning an empty success.
+// checkKotlinOnly returns a *KotlinOnlyError when the project under dir has
+// .kt files, in the folders findJavaFiles walks. It is called when a directory
+// scan produced no Java files so a Kotlin-only project fails loudly instead of
+// returning an empty success.
 func checkKotlinOnly(dir string) error {
-	var kt int
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() && filepath.Ext(path) == ".kt" {
-			kt++
-		}
-		return nil
-	})
+	kt, err := findSourceFiles(dir, ".kt")
 	if err != nil {
-		return fmt.Errorf("failed to walk directory: %w", err)
+		return err
 	}
-	if kt > 0 {
-		return &KotlinOnlyError{Dir: dir, KotlinFiles: kt}
+	if len(kt) > 0 {
+		return &KotlinOnlyError{Dir: dir, KotlinFiles: len(kt)}
 	}
 	return nil
 }
