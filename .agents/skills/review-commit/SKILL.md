@@ -1,224 +1,121 @@
 ---
 name: "review-commit"
-description: "Reviews a git commit to create a test plan document. Invoke when user asks to review a commit, analyze changes, or create test coverage plan for recent changes."
+description: "Reviews a git commit or pull request delta and produces a test coverage plan for the changed Go source files. Invoke when the user asks to review a commit, analyze changes, or create a test coverage plan for recent changes."
 ---
 
 # Review Commit
 
-This skill analyzes a git commit and generates a comprehensive test plan document for all changed files.
+This skill analyzes a commit or a PR delta and proposes a test coverage plan for
+the changed Go source files. The plan is returned in the response; do not add a
+generated document to the repository.
 
 ## When to Use
 
 Invoke this skill when:
+
 - User asks to "review a commit" or "analyze a commit"
-- User wants to create a test plan for recent changes
-- User mentions "changed files" in context of testing
-- User wants to ensure test coverage for new code
+- User wants a test plan for recent changes
+- User wants to check test coverage for changed code
 
 ## Workflow
 
-### Step 1: Collect Changed Files
-
-Use git commands to identify all changed files in the target commit:
+### Step 1 — Collect changed files
 
 ```bash
-# Get commit info
+# Latest commit (squash-merged commits have a single parent)
 git log -1 --pretty=format:"%H%n%an%n%ad%n%s%n%b"
-
-# Get all changed files with status (A=Added, M=Modified, D=Deleted)
 git diff HEAD~1 --name-status
 
-# Get list of changed files only
-git diff HEAD~1 --name-only
+# Unmerged PR branch: compare against main instead
+git diff --name-status main...HEAD
 ```
 
-### Step 2: Categorize Changes
+Use `git show <sha> --name-status` when the target is an older commit, so a
+merge commit is not reduced to its first parent.
 
-Organize the changed files into categories:
+### Step 2 — Categorize changes
 
-1. **New Classes (Added - A)**: Files that were added in the commit
-2. **Modified Classes (Modified - M)**: Files that were modified
-3. **Deleted Classes (Deleted - D)**: Files that were removed
+Group files by module from `go.work` (`api-collector-*`, `api-formatter-*`,
+`api-master`, `apilot-cli`, shared contracts) and classify them as Added (A),
+Modified (M) or Deleted (D).
 
-Filter to focus on source code files:
-- `src/main/kotlin/**/*.kt` - Main source files
-- `src/main/java/**/*.java` - Java source files
-- Exclude test files from the "needs test" list
-- Exclude config files, resources, and build files
+Focus on Go source files:
 
-### Step 3: Read and Analyze Each File
+- Include `*.go` outside of tests.
+- Exclude `*_test.go`, `testdata/`, `samples/`, generated files and config.
+- Do not treat Java/Kotlin/Python/Node fixtures under `testdata/` as source;
+  they are inputs parsed by collector tests.
 
-For each changed source file:
+### Step 3 — Read and analyze each file
 
-1. Read the file content using `mcp_Filesystem_read_text_file` or `Read` tool
-2. Analyze the class structure:
-   - Class name and purpose
-   - Key methods and their responsibilities
-   - Dependencies and integrations
-   - Complexity level
-3. Determine testing priority:
-   - **HIGH**: Core business logic, complex algorithms, public APIs
-   - **MEDIUM**: Service classes, utilities, data transformations
-   - **LOW**: Constants, simple data classes, UI renderers
+Use the `Read` tool on each changed source file. For each one, record:
 
-### Step 4: Generate Test Plan Document
+- What the file does and which exported functions changed
+- Its module layer and dependencies
+- Testing priority:
+  - **HIGH**: core parsing, orchestration, public contracts, error paths
+  - **MEDIUM**: helpers, resolvers, configuration
+  - **LOW**: constants, simple data types, pure formatting glue
 
-Create a markdown document at `docs/test-plan-<feature-name>.md` with:
+### Step 4 — Produce the test plan
 
-#### Document Structure
+Return a markdown plan with this structure:
 
 ```markdown
-# Test Case Plan for Commit: <commit-message>
+# Test Plan for <commit subject>
 
-**Commit:** `<commit-hash>`  
-**Author:** <author>  
-**Date:** <date>  
-**Message:** <commit-message>
-
----
+**Commit:** `<hash>`
+**Author:** <author>
+**Date:** <date>
 
 ## Summary
+<What changed and why>
 
-<Brief description of what the commit changes>
+## 1. Changed source files
 
----
+| File | Module | Status | Priority | Existing tests | Notes |
+|---|---|---|---|---|---|
+| `api-formatter-json/formatter.go` | api-formatter-json | M | **HIGH** | yes | ... |
 
-## 1. New Classes Requiring Tests (Added - A)
+## 2. Test scenarios
 
-### 1.1 <Category Name>
+### <file or function>
+- Scenario 1
+- Scenario 2 (edge case: nil / empty input, error path)
 
-| Class | Path | Priority | Test Status | Description |
-|-------|------|----------|-------------|-------------|
-| `ClassName` | `path/to/File.kt` | **HIGH** | ❌ No test | <Detailed description> |
+## 3. Existing tests to run
 
-**Test Scenarios:**
+| Test file | Status | Notes |
+|---|---|---|
+| `formatter_test.go` | unchanged / modified | ... |
 
-1. **ClassName**
-   - Test scenario 1
-   - Test scenario 2
-   - ...
+## 4. Implementation order
 
----
+1. Critical (HIGH) tests
+2. Medium tests
+3. Low tests
 
-## 2. Modified Classes Requiring Test Updates (Modified - M)
+## 5. Coverage summary
 
-### 2.1 <Category Name>
-
-| Class | Path | Priority | Test Status | Description |
-|-------|------|----------|-------------|-------------|
-| `ClassName` | `path/to/File.kt` | **MEDIUM** | ✅ Has test | <What changed and what to verify> |
-
-**Test Scenarios:**
-
-1. **ClassName**
-   - Verify new behavior
-   - Test edge cases
-   - ...
-
----
-
-## 3. Deleted Classes
-
-| Class | Path | Notes |
-|-------|------|-------|
-| `ClassName` | `path/to/File.kt` | <Why deleted, migration notes> |
-
----
-
-## 4. Test Implementation Priority
-
-### Phase 1: Critical Tests (HIGH Priority)
-
-| # | Test Class | Target Class | Key Scenarios |
-|---|------------|--------------|---------------|
-| 1 | `ClassTest` | `Class` | Key scenarios |
-
-### Phase 2: Important Tests (HIGH Priority)
-
-...
-
-### Phase 3: Medium Priority Tests
-
-...
-
-### Phase 4: Low Priority Tests
-
-...
-
----
-
-## 5. Test File Locations
-
-```
-src/test/kotlin/com/example/
-├── package/
-│   ├── ClassTest.kt
-│   └── ...
+| Category | Total | Has test | Needs test |
+|---|---|---|---|
+| Added source files | X | Y | Z |
+| Modified source files | X | Y | Z |
 ```
 
----
+Group scenarios by module, and name the target `file_test.go` next to the
+source file.
 
-## 6. Existing Tests to Verify
+### Step 5 — Identify existing test patterns
 
-| Test File | Status | Notes |
-|-----------|--------|-------|
-| `ExistingTest.kt` | ✅ Modified | <What to verify> |
+Read the module's existing tests before proposing new ones:
 
----
-
-## 7. Test Coverage Summary
-
-| Category | Total | Has Test | Needs Test |
-|----------|-------|----------|------------|
-| New Classes | X | Y | Z |
-| Modified Classes | X | Y | Z |
-| **Total** | **X** | **Y** | **Z** |
-
----
-
-## 8. Test Patterns and Utilities
-
-### Test Base Classes
-- List applicable test base classes
-
-### Test Data
-- Test data file locations
-
-### Mock Utilities
-- Available mock utilities
-
----
-
-## 9. Next Steps
-
-1. ⬜ Review each class without test coverage
-2. ⬜ Prioritize based on complexity and usage
-3. ⬜ Create test cases following the project's test patterns
-4. ⬜ Ensure integration tests cover the full workflow
-5. ⬜ Update this document as tests are implemented
-```
-
-### Step 5: Add Detailed Comments
-
-For each class in the test plan, include:
-
-1. **Description**: What the class does, its responsibilities, and how it integrates
-2. **Test Scenarios**: Specific test cases to write
-3. **Priority**: HIGH/MEDIUM/LOW based on:
-   - Business criticality
-   - Code complexity
-   - Usage frequency
-   - Risk of regression
-
-### Step 6: Identify Test Patterns
-
-Look at existing tests in the project to identify:
-
-1. **Test base classes** being used
-2. **Naming conventions** for test files
-3. **Test utilities** and fixtures available
-4. **Mock patterns** used
-5. **Assertion libraries** used
+- Table-driven cases with `t.Run` (`t.TempDir()` for filesystem state)
+- Fixtures under the module's `testdata/`
+- Golden files in `apilot-cli/testdata/**` with `assertGolden`
+- Contract cases: collectors return `nil, nil` when no endpoints are found;
+  formatters return valid empty output for an empty endpoint slice
+- Platform-sensitive paths and line endings (CI runs on Linux, macOS and Windows)
 
 ## Example Usage
 
@@ -226,27 +123,16 @@ Look at existing tests in the project to identify:
 User: review the latest commit
 ```
 
-The skill will:
-1. Run `git log -1` to get commit info
-2. Run `git diff HEAD~1 --name-status` to get changed files
-3. Read each source file
-4. Generate `docs/test-plan-<feature>.md`
-5. Include detailed comments and test scenarios for each class
-
-## Output
-
-The skill produces a comprehensive test plan document that:
-- Lists all added/modified/deleted classes
-- Provides detailed descriptions for each class
-- Suggests specific test scenarios
-- Prioritizes test implementation
-- Shows test coverage summary
-- Guides test file organization
+1. `git log -1` and `git diff HEAD~1 --name-status`
+2. Filter to changed `*.go` source files, grouped by module
+3. Read each file and check for an existing `*_test.go`
+4. Return the test plan in the response
 
 ## Notes
 
-- Focus on source files, not test files (test files are the output, not input)
-- Exclude build files, resources, and configuration from detailed analysis
-- Check if tests already exist for modified files
-- Consider integration tests for complex workflows
-- Group related classes by package or feature
+- Focus on source files; test files are where the plan lands, not input.
+- Exclude build files, resources and configuration from detailed analysis.
+- Consider integration tests for stable exported output, but never refresh a
+  golden file with `-update` just to make a test pass.
+- Keep the plan in the response: generated one-off documents under `docs/`
+  are not tracked in the `AGENTS.md` index.

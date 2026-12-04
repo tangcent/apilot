@@ -8,6 +8,7 @@ MODULES=(
   api-docmeta
   api-collector-go
   api-collector-java
+  api-collector-kotlin
   api-collector-node
   api-collector-python
   api-formatter-curl
@@ -21,7 +22,15 @@ MODULES=(
 
 FAILED=()
 
+# api-collector-kotlin depends on go-tree-sitter, which needs Go 1.23+.
+# CI skips it on Go 1.22; mirror that here so local runs match CI.
+go_version=$(go env GOVERSION 2>/dev/null || true)
+
 for mod in "${MODULES[@]}"; do
+  if [ "$mod" = "api-collector-kotlin" ] && [[ "$go_version" == go1.22* ]]; then
+    echo "==> Skipping $mod (requires Go 1.23+, running $go_version)"
+    continue
+  fi
   if [ -f "$mod/go.mod" ]; then
     echo "==> Testing $mod..."
     if ! (cd "$mod" && go test ./...) 2>&1; then

@@ -43,7 +43,7 @@ Name several files in one run rather than running once per file: the project is 
 
 **Flags:**
 - `--collector <name>` — Collector to use (auto-detected if omitted)
-- `--formatter <name>` — Output format: `markdown`, `curl`, `postman`, `json` (default: `markdown`)
+- `--formatter <name>` — Output format: `markdown`, `curl`, `postman`, `json`, `yapi` (default: `markdown`)
 - `--format <variant>` — Format variant: `simple`, `detailed` (default: `simple`)
 - `--method <name>` — Filter to a specific method name (used with file-level export; applies to every selected file)
 - `--project-root <path>` — Override auto-detected project root directory
@@ -51,6 +51,8 @@ Name several files in one run rather than running once per file: the project is 
 - `--allow-empty` — Exit 0 when the collection yields no endpoints (default: fail)
 - `--params <json>` — Formatter-specific params as JSON
 - `--output <path>` — Output file path (default: stdout)
+- `--required-fields <mode>` — How fields are marked required: `default` (unless `@Nullable`) or `constraints` (only with `@NotNull`, `@NotBlank`, `@NotEmpty`)
+- `--plugin-registry <path>` — Path to a `plugins.json` registry for external collectors and formatters
 
 **Exit code and endpoint count:** a run that yields zero endpoints fails with a non-zero exit and a message naming the collector and the source path, because an empty document usually means the framework is unsupported rather than that the service has no APIs. Every run prints `endpoints: N` to stderr, so the exported count can be asserted from logs. Pass `--allow-empty` when an empty document is the intended result.
 
@@ -99,7 +101,7 @@ List all settings required by registered formatters.
 
 ### `apilot collections [list|remove]`
 
-Manage project-to-collection bindings (auto-saved when using UPDATE_EXISTING mode).
+Manage project-to-collection bindings (saved automatically after a successful Postman API push).
 
 ```bash
 # List all project collection bindings
@@ -122,6 +124,7 @@ List all available output formatters.
 | Language | Frameworks |
 |----------|-----------|
 | Java | Spring MVC, JAX-RS, Feign |
+| Kotlin | Spring MVC |
 | Go | Gin, Echo, Fiber |
 | Node.js | Express, Fastify, NestJS |
 | Python | FastAPI, Django REST, Flask |
@@ -133,6 +136,8 @@ List all available output formatters.
 | `markdown` | Markdown documentation (simple or detailed) |
 | `curl` | One cURL command per endpoint |
 | `postman` | Postman Collection v2.1 JSON or direct API push |
+| `json` | Machine-readable endpoint JSON for CI assertions |
+| `yapi` | Saves endpoints to a YApi project, or prints YApi import JSON |
 
 ## Postman Settings
 
@@ -171,11 +176,7 @@ The project name is automatically inferred from the source directory path using 
 - `/home/user/repos/api-service` → `api-service`
 - `./my-project` → `my-project`
 
-This project name is used as the key for per-project collection bindings. You can override it via the `projectName` param:
-
-```bash
-apilot export ./backend --formatter postman --params '{"mode":"api","projectName":"my-custom-name"}'
-```
+This project name is used as the key for per-project collection bindings. The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. Use `--project-root` to control which directory supplies the name.
 
 ## Postman Export Modes
 
@@ -185,7 +186,7 @@ Always creates a new collection in Postman. Each export produces a new collectio
 
 ### UPDATE_EXISTING
 
-Remembers which collection and workspace each project maps to. On first export, creates a new collection and saves the binding (including workspace). On subsequent exports, updates the same collection in-place — no duplicates.
+Remembers which collection and workspace each project maps to. On first export, creates a new collection and saves the binding (including workspace). On subsequent exports, updates the same collection in-place — no duplicates. Bindings are saved after any successful API push; only UPDATE_EXISTING reads and reuses them.
 
 The project name is derived from the source directory basename (e.g. `/code/my-service` → `my-service`).
 
@@ -302,7 +303,7 @@ or
 Tell the user:
 - Whether the collection was **created** or **updated**
 - The URL to open it in Postman
-- If using UPDATE_EXISTING mode, the binding (including workspace) is automatically saved — no manual configuration needed
+- The binding (including workspace) is saved automatically after an API push — no manual configuration needed
 
 ## Common Workflows
 
@@ -406,7 +407,7 @@ apilot collections remove old-project
 - Use `--format detailed` with markdown formatter for comprehensive docs including request/response examples
 - The tool works on source code, not running services — no server startup required
 - Set `postman.export.mode` to `UPDATE_EXISTING` to avoid creating duplicate collections on every export
-- Project-to-collection bindings (including workspace) are stored automatically per-project — no need to manually configure collection UIDs or workspace IDs
+- Project-to-collection bindings (including workspace) are stored automatically per-project after an API push — no need to manually configure collection UIDs or workspace IDs
 - The project name is auto-inferred from the source directory basename
 - Output to stdout by default — redirect or use `--output` to save to file
 - When pointing at a single file, the project root is auto-detected by walking up to find build files (pom.xml, build.gradle, go.mod, etc.)
