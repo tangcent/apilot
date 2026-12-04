@@ -86,7 +86,7 @@ Each finding must carry `file:line`, why it matters, and a concrete suggested ch
 - Tests: is the new behavior covered? Do tests assert behavior rather than implementation? Would they fail on `main`?
 - Docs: README, CONTRIBUTING and CHANGELOG consistent with the new behavior.
 - Conventions: branch name (`<type>/<slug>`) and every commit message follow the always-on constraints in `AGENTS.md` and the full rules in `CONTRIBUTING.md`; commit types are in the `auto-label.yml` whitelist; no merge commits in the PR branch; English-only artifacts; no stray build output or temporary files.
-- Squash merge: the **PR title** follows `<type>[(scope)][!]: <subject>` too, because it becomes the commit subject on `main`. For release PRs the title must be `release: cli vX.Y.Z` or `release: plugin vX.Y.Z`, otherwise `release.yml` does not trigger. Check that the PR is one logical change, since the squashed commit cannot be split later.
+- Squash merge: the **PR title** follows `<type>[(scope)][!]: <subject>` too, because it becomes the commit subject on `main`. For release PRs the title must be `release: cli vX.Y.Z` or `release: plugin vX.Y.Z`; a wrong title silently skips the corresponding workflow (`release.yml` for CLI, `plugin-release.yml` for the plugin). Check that the PR is one logical change, since the squashed commit cannot be split later.
 
 ## Phase 6 — Verify by running
 
@@ -97,7 +97,7 @@ bash scripts/test.sh                 # go test ./... per module
 npm test                            # scripts/install.test.js, when JS changed
 ```
 
-- CI runs `go test ./... && go vet ./...` per module on Linux/macOS/Windows with Go 1.22/1.23; replicate at least the affected modules.
+- CI runs `go test ./... && go vet ./...` per module on Linux/macOS/Windows with Go 1.22/1.23 (`api-collector-kotlin` is skipped on Go 1.22); replicate at least the affected modules.
 - If a golden file changed, confirm the export change is intended and the `-update` refresh was deliberate, not a silent baseline rewrite.
 - Report the exact commands and their results. A review without a run is an opinion, not a review.
 

@@ -1,386 +1,214 @@
 ---
 name: write-test-case
-description: Guide how to write test cases in this project by first analyzing the target class to decide which test pattern, base class, and test utilities to use. Activate when user asks to write tests, add test coverage, or create test cases for any class.
+description: Guide how to write test cases in this Go workspace by identifying the module layer and reusing the existing fixtures and golden files. Activate when user asks to write tests, add test coverage, or create test cases for any module.
 ---
 
 # Write Test Case
 
 ## Overview
 
-This project is an IntelliJ IDEA plugin (APilot). Tests use **JUnit 4** + **Mockito/Mockito-Kotlin** + **IntelliJ Platform Test Framework**. Before writing any test, analyze the target class to pick the right pattern.
+APilot is a Go multi-module workspace (`go.work`), not an IntelliJ plugin. Tests
+use the standard `testing` package with table-driven cases, `t.TempDir()` and
+fixtures under `testdata/`. There is no JUnit, Mockito, PSI or IDE fixture layer;
+do not introduce one. Add tests in the module that owns the code, as `*_test.go`
+files with `TestXxx(t *testing.T)` functions.
 
 ---
 
-## Step 1 — Analyze the Target Class
+## Step 1 — Identify the module layer
 
-Read the class under test and answer these questions:
+| Target lives in | Test pattern | Inputs |
+|---|---|---|
+| `api-collector`, `api-collector-*` | Collector contract + framework parser tests | Fixture source trees under `testdata/` |
+| `api-formatter`, `api-formatter-*` | Formatter contract tests | Inline `[]model.ApiEndpoint` |
+| `api-master` | Engine / config tests | `t.TempDir()`, mock collectors and formatters |
+| `apilot-cli` | Integration and golden-file tests | `apilot-cli/testdata/**` |
 
-| Question | Answer leads to |
+Read `docs/contributing-collectors.md` and `docs/contributing-formatters.md`
+before adding a collector or formatter test; they define the required cases.
+
+---
+
+## Principle — Test behavior, not implementation
+
+Test what a function returns and how it changes its inputs, not its internal
+call graph. Do not use reflection to reach unexported code: if a helper is worth
+testing on its own, expose it through the package API or test it through the
+public entry point. Assert on exported results, exit codes and output bytes.
+
+---
+
+## Step 2 — Choose the right pattern
+
+### Pattern A — Table-driven unit test
+
+**When:** A pure function maps inputs to outputs (path resolution, selection
+filtering, type argument parsing).
+
+**How:** Build a slice of cases, run each with `t.Run`, and give failures a
+descriptive message.
+
+```go
+func TestResolveProjectName(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "plain directory", path: "/repos/my-service", want: "my-service"},
+		{name: "relative path", path: "./my-api", want: "my-api"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveProjectName(tt.path); got != tt.want {
+				t.Errorf("resolveProjectName(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+```
+
+**Real examples:** `api-master/engine/projectroot_test.go`,
+`api-collector/selection_test.go`, `api-collector-kotlin/dependency_test.go`.
+
+### Pattern B — Collector contract test
+
+**When:** Adding or changing a collector or a framework parser.
+
+**Required cases:** empty source dir, source with no routes (both must return
+`nil, nil`), source with routes, framework filtering, `Name()` and
+`SupportedLanguages()`.
+
+```go
+func TestCollect_NoEndpoints(t *testing.T) {
+	c := New()
+	endpoints, err := c.Collect(collector.CollectContext{
+		SourceDir:  "testdata/no_routes",
+		Frameworks: []string{"gin"},
+	})
+	if err != nil {
+		t.Fatalf("no endpoints should not error: %v", err)
+	}
+	if endpoints != nil {
+		t.Fatalf("expected nil endpoints, got %d", len(endpoints))
+	}
+}
+```
+
+**Real examples:** `api-collector-go/gin/parser_test.go`,
+`api-collector-java/collector_test.go`, `api-collector-kotlin/collector_test.go`.
+
+### Pattern C — Formatter contract test
+
+**When:** Adding or changing a formatter.
+
+**Required cases:** empty input must produce valid empty output without an
+error, plus single and multiple endpoint inputs.
+
+```go
+func TestFormat_EmptyInput(t *testing.T) {
+	f := New()
+	out, err := f.Format([]model.ApiEndpoint{}, formatter.FormatOptions{})
+	if err != nil {
+		t.Fatalf("Format() error = %v, want nil", err)
+	}
+	if out == nil {
+		t.Fatal("Format() returned nil, want non-nil bytes")
+	}
+}
+```
+
+**Real examples:** `api-formatter-markdown/formatter_test.go`,
+`api-formatter-postman/formatter_test.go`, `api-formatter-json/formatter_test.go`.
+
+### Pattern D — Engine test with temporary state
+
+**When:** Exercising `api-master/engine` orchestration or `api-master/config`.
+
+Use `t.TempDir()` for filesystem state and restore any package-level globals or
+`os.Stdout` with `defer`. Register lightweight fake collectors/formatters
+instead of calling external tools.
+
+**Real examples:** `api-master/engine/engine_test.go`,
+`api-master/engine/projectroot_test.go`, `api-master/config/settings_test.go`.
+
+### Pattern E — Golden-file integration test
+
+**When:** Export output is a large document (Markdown, Postman JSON, cURL,
+JSON) whose stability matters across a CLI run.
+
+Golden files live in `apilot-cli/testdata/goproject/` (and the sibling
+`javafiles/`, `javaplain/`, `javawildcard/` directories). The helper compares
+stdout with `<name>.golden` and rewrites it only when `-update` is set.
+
+```go
+func TestExportMarkdown(t *testing.T) {
+	assertGolden(t, "markdown",
+		testdataProject(), "--collector", "go", "--formatter", "markdown")
+}
+```
+
+Refresh deliberately, review the diff, and never refresh just to make a test
+pass:
+
+```bash
+cd apilot-cli && go test ./... -update
+```
+
+**Real examples:** `apilot-cli/integration_test.go`,
+`apilot-cli/selected_files_test.go`.
+
+### Pattern F — Registration / parity test
+
+**When:** Verifying that collectors, formatters or settings stay in sync with
+the documented set.
+
+```go
+func TestSupportedFormats(t *testing.T) {
+	f := New()
+	if len(f.SupportedFormats()) == 0 {
+		t.Fatal("expected at least one supported format")
+	}
+}
+```
+
+**Real examples:** `docs/contributing-formatters.md` → "TestSupportedFormats",
+`api-master/engine/engine_test.go`.
+
+---
+
+## Step 3 — Test fixtures
+
+| Directory | Contents |
 |---|---|
-| Does it interact with PSI (PsiClass, PsiMethod, PsiField)? | IDE fixture pattern |
-| Does it need a real IntelliJ `Project` object? | IDE fixture pattern |
-| Does it export/format API endpoints? | IDE fixture + `ResultLoader` pattern |
-| Is it a pure utility / data class with no IDE dependency? | Simple unit test pattern |
-| Is it an `AnAction` subclass? | Action mock pattern |
-| Does it involve coroutines / `ActionContext`? | `ActionContextTestKit` pattern |
-| Is it testing that multiple implementations share the same interface? | Parity test pattern |
+| `api-collector-{lang}/testdata/` | Minimal source trees for one language or framework |
+| `apilot-cli/testdata/goproject/` | Go sample project plus five `.golden` baselines |
+| `apilot-cli/testdata/javafiles/` | Multi-file Java export fixtures |
+| `apilot-cli/testdata/javaplain/`, `javawildcard/` | Java type-resolution fixtures |
+| `samples/` | Larger end-to-end sample projects |
+
+Keep each fixture minimal and realistic: create only the declarations the test
+needs. Prefer `t.TempDir()` when a test must write files.
 
 ---
 
-## Principle — Test Behavior, Not Implementation
+## Step 4 — Naming and location
 
-**Never test private methods via reflection.** Private methods are implementation details. Tests should verify *what* a class does, not *how* it does it internally.
-
-If you feel the urge to test a private method directly, treat it as a signal:
-
-- **The class is doing too much** — extract the logic into a new class with a public interface, then test that class directly.
-- **Your public tests don't cover enough paths** — add more test cases that exercise the private logic through the public API.
-
-Reflection-based tests are brittle: they break on renames, bypass access modifiers intentionally, and make refactoring painful without adding real confidence.
-
-The only meaningful exception is legacy code you genuinely cannot refactor. Even then, prefer extracting over reflecting.
-
-> Rule: if a private method is worth testing, it's worth making testable — either by testing it through the public API that calls it, or by extracting it into its own class.
+- Test file: next to the source, `foo_test.go`, in the same package or `foo_test` package.
+- Test function: `func TestXxx(t *testing.T)`; subtests use `t.Run("case name", ...)`.
+- Fixture data: under the module's `testdata/`, which Go tooling ignores as source.
+- Golden files: `apilot-cli/testdata/<project>/<name>.golden`.
+- Failure messages: include what was expected and what was returned.
 
 ---
 
-## Step 2 — Choose the Right Pattern
+## Step 5 — Verify
 
-### Pattern A — Simple Unit Test
-**When:** Pure utility, data model, cache service, or any class with no IntelliJ platform dependency.
-
-**Base:** None (plain JUnit 4 class)  
-**Annotations:** `@Test`, `@Before`, `@After`  
-**Mocking:** `mock<T>()` from `mockito-kotlin`
-
-```kotlin
-import org.junit.Assert.*
-import org.junit.Before
-import org.junit.Test
-import org.mockito.kotlin.mock
-
-class MyServiceTest {
-
-    private lateinit var service: MyService
-
-    @Before
-    fun setUp() {
-        service = MyService(mock()) // inject mocks via constructor
-    }
-
-    @Test
-    fun testSomeBehavior() {
-        val result = service.doSomething("input")
-        assertEquals("expected", result)
-    }
-
-    @Test
-    fun testNullCase() {
-        assertNull(service.getString("nonexistent"))
-    }
-}
+```bash
+bash scripts/test.sh                             # every Go module
+(cd <module> && go test ./... && go vet ./...)   # mirrors CI for a touched module
+cd apilot-cli && go test ./...                   # golden files, no -update
 ```
 
-**Real examples:** `CacheServiceTest`, `GsonUtilsTest`, `HttpModelsTest`
-
----
-
-### Pattern B — IDE Fixture Test (PSI / Project-aware)
-**When:** Class needs a real `Project`, reads PSI elements, or is a project-level service.
-
-**Base:** `APilotLightCodeInsightFixtureTestCase`  
-**Key methods available:**
-- `loadFile(path)` — loads a Java file from `src/test/resources/` into the fixture project
-- `loadFile(path, content)` — loads inline Java source
-- `findClass(qualifiedName)` — finds a `PsiClass` by FQN
-- `findMethod(psiClass, name)` — finds a method on a class
-- `runTest { }` — runs a suspend block inside the `ActionContext`
-- `setSettings(settings)` / `updateSettings { }` — mutate test settings
-- `instance<T>()` — resolve a bound type from `ActionContext`
-- `customizeContext(builder)` — override to add extra bindings
-
-**Test method naming:** use `fun test...()` (no `@Test` annotation — JUnit 3 style inherited from `LightJavaCodeInsightFixtureTestCase`)
-
-```kotlin
-import com.itangcent.apilot.testFramework.APilotLightCodeInsightFixtureTestCase
-import com.itangcent.apilot.testFramework.TestConfigReader
-
-class MyExporterTest : APilotLightCodeInsightFixtureTestCase() {
-
-    private lateinit var exporter: MyExporter
-
-    override fun setUp() {
-        super.setUp()
-        loadTestFiles()
-        exporter = MyExporter(actionContext)
-    }
-
-    // Override to supply config rules for this test class
-    override fun createConfigReader() = TestConfigReader.EMPTY
-
-    // Override to inject extra services into ActionContext
-    override fun customizeContext(builder: ActionContextBuilder) {
-        builder.bind(MyHelper::class, MyHelperImpl())
-    }
-
-    private fun loadTestFiles() {
-        loadFile("spring/RequestMapping.java")
-        loadFile("spring/GetMapping.java")
-        loadFile("spring/RestController.java")
-        loadFile("model/UserInfo.java")
-        loadFile("api/UserCtrl.java")
-    }
-
-    fun testExportReturnsEndpoints() = runTest {
-        val psiClass = findClass("com.itangcent.api.UserCtrl")
-        assertNotNull(psiClass)
-        val endpoints = exporter.export(psiClass!!)
-        assertTrue(endpoints.isNotEmpty())
-    }
-}
-```
-
-**Real examples:** `ExportOrchestratorTest`, `ApiDashboardServiceTest`, `DefaultConfigReaderTest`, `EndToEndExportTest`
-
----
-
-### Pattern C — ResultLoader (snapshot / golden-file) Test
-**When:** The output is a large formatted string (Markdown, Postman JSON, curl commands) that should be compared against a saved expected result.
-
-**Base:** `APilotLightCodeInsightFixtureTestCase`  
-**Utility:** `ResultLoader`
-
-**How it works:**
-1. Run the test once to produce actual output.
-2. Save the output to `src/test/resources/result/{FullyQualifiedTestClass}.{optionalName}.txt`.
-3. In the test, compare with `ResultLoader.load()` or `ResultLoader.load("name")`.
-
-**File naming convention:**
-- Default: `com.itangcent.apilot.exporter.MyFormatterTest.txt`
-- Named: `com.itangcent.apilot.exporter.MyFormatterTest.testParseRequests.txt`
-
-```kotlin
-import com.itangcent.apilot.testFramework.APilotLightCodeInsightFixtureTestCase
-import com.itangcent.apilot.testFramework.ResultLoader
-
-class MyFormatterTest : APilotLightCodeInsightFixtureTestCase() {
-
-    fun testFormatOutput() = runTest {
-        val endpoints = ApiFixtures.createSampleEndpoints()
-        val result = MyFormatter().format(endpoints, "Test API")
-
-        // Compare against saved golden file
-        assertEquals(ResultLoader.load("testFormatOutput"), result.trimEnd())
-    }
-}
-```
-
-**Real examples:** `PostmanFormatterTest`, `CurlFormatterTest`, `MarkdownApiExporterTest`
-
----
-
-### Pattern D — Action Mock Test
-**When:** Testing an `AnAction` subclass or classes that receive `AnActionEvent`.
-
-**Base:** Plain JUnit 4 (no IDE fixture needed for unit-level action tests)  
-**Mocking:** `mock(Project::class.java)`, `mock(AnActionEvent::class.java)`
-
-```kotlin
-import org.junit.Before
-import org.junit.Test
-import org.mockito.Mockito.*
-
-class MyActionTest {
-
-    private lateinit var action: MyAction
-    private lateinit var mockProject: Project
-    private lateinit var mockEvent: AnActionEvent
-
-    @Before
-    fun setUp() {
-        action = MyAction()
-        mockProject = mock(Project::class.java)
-        mockEvent = mock(AnActionEvent::class.java)
-        `when`(mockEvent.project).thenReturn(mockProject)
-        `when`(mockEvent.presentation).thenReturn(Presentation())
-    }
-
-    @Test
-    fun testActionUpdate() {
-        action.update(mockEvent)
-        verify(mockEvent).presentation
-    }
-}
-```
-
-**Real examples:** `BaseExportActionTest`
-
----
-
-### Pattern E — ActionContextTestKit (coroutine / context-scoped)
-**When:** Testing a class that requires `ActionContext` but does NOT need a full IDE fixture (no PSI).
-
-**Utility:** `ActionContextTestKit`
-
-```kotlin
-import com.itangcent.apilot.testFramework.ActionContextTestKit
-import com.itangcent.apilot.testFramework.ActionContextTestKit.binding
-import com.itangcent.apilot.testFramework.TestConfigReader
-import org.junit.Test
-
-class MyContextAwareServiceTest {
-
-    @Test
-    fun testServiceBehavior() {
-        ActionContextTestKit.withTestContext(
-            project = mockProject,
-            configReader = TestConfigReader.fromRules("rule.key" to "rule.value"),
-            additionalBindings = listOf(binding<MyDep>(MyDepImpl()))
-        ) {
-            val service = instance<MyContextAwareService>()
-            val result = service.compute()
-            assertEquals("expected", result)
-        }
-    }
-}
-```
-
-**Variants:**
-- `withTestContext(project, settings, configReader, additionalBindings) { }` — full control
-- `withSimpleContext { }` — minimal setup with SPI bindings only
-- `createTestContext(...)` — manual lifecycle management
-
----
-
-### Pattern F — Parity / Contract Test
-**When:** Verifying that multiple implementations of the same interface all exist and behave consistently.
-
-**Base:** `APilotLightCodeInsightFixtureTestCase`
-
-```kotlin
-class ExporterParityTest : APilotLightCodeInsightFixtureTestCase() {
-
-    override fun createConfigReader() = TestConfigReader.EMPTY
-
-    fun testAllExportersExist() = runTest {
-        assertNotNull(SpringMvcClassExporter(actionContext))
-        assertNotNull(FeignClassExporter(actionContext))
-        assertNotNull(JaxRsClassExporter(actionContext))
-    }
-}
-```
-
-**Real examples:** `FeatureParityTest`, `FormatterParityTest`, `SettingBinderParityTest`
-
----
-
-## Step 3 — Use the Right Test Utilities
-
-### `ApiFixtures` — Pre-built test data
-Use when you need `ApiEndpoint`, `Settings`, or common endpoint lists without PSI.
-
-```kotlin
-val endpoint = ApiFixtures.createEndpoint(name = "getUser", path = "/api/users/{id}")
-val endpoints = ApiFixtures.createSampleEndpoints()  // 5 CRUD endpoints
-val settings = ApiFixtures.createSettings()          // settings with test token
-val postEndpoint = ApiFixtures.createPostEndpoint()  // POST with body params
-val uploadEndpoint = ApiFixtures.createFileUploadEndpoint()
-```
-
-### `TestConfigReader` — Fake config rules
-Use to inject `.easy.api.config`-style rules without touching the filesystem.
-
-```kotlin
-// No config
-TestConfigReader.EMPTY
-
-// From key=value pairs
-TestConfigReader.fromRules(
-    "method.return.main.status" to "200",
-    "ignore" to "@Deprecated"
-)
-
-// From config file text
-TestConfigReader.fromConfigText("""
-    method.return.main.status=200
-    ignore=@Deprecated
-""".trimIndent())
-
-// From a map
-TestConfigReader.fromMap(mapOf("key" to "value"))
-```
-
-### `ConstantSettingBinder` — Mutable in-memory settings
-Already wired into `APilotLightCodeInsightFixtureTestCase` as `testSettingBinder`. Use `updateSettings { }` to change settings mid-test.
-
-```kotlin
-updateSettings {
-    postmanToken = "my-token"
-    feignEnable = true
-    httpTimeOut = 5000
-}
-```
-
-### `ProjectWrapper` — Replace project services
-Use when you need to swap out a specific project service without rebuilding the whole context.
-
-```kotlin
-val wrappedProject = wrap(project) {
-    replaceService(MyProjectService::class, FakeMyProjectService())
-}
-```
-
-### `ResultLoader` — Load golden-file expected output
-```kotlin
-ResultLoader.load()              // loads {ClassName}.txt
-ResultLoader.load("name")        // loads {ClassName}.name.txt
-ResultLoader.loadOrNull("name")  // returns null if file missing
-```
-
----
-
-## Step 4 — Test Resource Files
-
-Java source files used as PSI fixtures live in `src/test/resources/`. Common ones:
-
-| Path | Contents |
-|---|---|
-| `spring/` | Spring MVC annotations (GetMapping, PostMapping, etc.) |
-| `api/UserCtrl.java` | Sample Spring REST controller |
-| `model/UserInfo.java`, `model/Result.java` | Common model classes |
-| `constant/UserType.java` | Enum example |
-| `jaxrs/` | JAX-RS annotations |
-| `feign/` | Feign annotations |
-| `validation/` | javax.validation annotations |
-
-Always load the minimum set of files needed. Load Spring annotation stubs before loading controllers that use them.
-
----
-
-## Step 5 — Decision Flowchart
-
-```
-Target class uses PSI / Project?
-├── YES → Pattern B (APilotLightCodeInsightFixtureTestCase)
-│         Output is a large formatted string?
-│         └── YES → also use Pattern C (ResultLoader)
-└── NO
-    ├── Has ActionContext dependency (no PSI)?
-    │   └── YES → Pattern E (ActionContextTestKit)
-    ├── Is an AnAction subclass?
-    │   └── YES → Pattern D (Action Mock)
-    ├── Testing multiple implementations for parity?
-    │   └── YES → Pattern F (Parity Test)
-    └── Pure utility / data class?
-        └── YES → Pattern A (Simple Unit Test)
-```
-
----
-
-## Step 6 — Naming & Location Conventions
-
-- Test class: `src/test/kotlin/com/itangcent/apilot/{package}/{ClassName}Test.kt`
-- Golden files: `src/test/resources/result/{FQN}.{name}.txt`
-- Test resources: `src/test/resources/{category}/`
-- Method names: `fun testSomeBehavior()` (no `@Test` in IDE fixture tests), `@Test fun testSomeBehavior()` in plain JUnit 4 tests
-- Assertion messages: always include a descriptive message as the first argument, e.g. `assertEquals("Should return same instance", a, b)`
+CI runs `go test ./... && go vet ./...` per module on Linux, macOS and Windows
+with Go 1.22 and 1.23; `api-collector-kotlin` is skipped on Go 1.22.

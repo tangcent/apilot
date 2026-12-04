@@ -45,22 +45,22 @@ Before fixing, verify:
 
 ### 6. Verify the Fix
 
-- Run the test case - it should now pass
-- Run related tests to ensure no regression
+- Run the test case — it should now pass
+- Run `bash scripts/test.sh` and `go vet ./...` in each touched module
 - If tests fail, re-analyze and fix again
 
 ## Example Workflow
 
 ```
-User reports: "NullPointerException in UserService.getUser()"
+User reports: "nil pointer dereference in api-master/engine during export"
 
-1. Read UserService.getUser() and trace the null path
-2. Check if null input is valid or should be rejected
-3. Write test: testGetUserWithNullInputThrowsException()
-4. Run test - confirm it fails
-5. Add null check and throw IllegalArgumentException
-6. Run test - confirm it passes
-7. Run all UserService tests - confirm no regression
+1. Read the export path and trace where the nil value is produced
+2. Check whether the empty value is valid or should be rejected
+3. Write TestExport_NilEndpoint that reproduces the panic
+4. Run the test - confirm it fails
+5. Add the minimal nil guard at the source
+6. Run the test - confirm it passes
+7. Run `go test ./...` in api-master and apilot-cli - confirm no regression
 ```
 
 ## Important Guidelines

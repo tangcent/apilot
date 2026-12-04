@@ -93,13 +93,13 @@ Closes #<issue-number>
 User: "Handle issue #123"
 
 1. gh issue edit 123 --add-assignee @me
-2. Read issue #123: "Add user authentication feature"
-3. Implement authentication in UserService
-4. Update README.md with the new behavior
-5. git checkout -b feature/123-user-authentication main
-6. git add <files> && git commit -m "feat: add user authentication (#123)"
-7. git push -u origin feature/123-user-authentication
-8. gh pr create --title "feat: add user authentication (#123)" --body "Closes #123"
+2. Read issue #123: "Add a new Java framework collector"
+3. Implement the collector in api-collector-java/<framework>
+4. Update README.md and docs/architecture.md with the new framework
+5. git checkout -b feature/123-java-framework main
+6. git add <files> && git commit -m "feat(java): add <framework> collector (#123)"
+7. git push -u origin feature/123-java-framework
+8. gh pr create --title "feat(java): add <framework> collector (#123)" --body "Closes #123"
 ```
 
 ## Important Guidelines
@@ -109,7 +109,7 @@ User: "Handle issue #123"
 - **Update documentation** - keep README.md and docs/ in sync with changes
 - **Follow the git rules** - see `AGENTS.md` and `CONTRIBUTING.md` for branch names, commit types and PR titles
 - **Reference the issue** - always link PR to the original issue
-- **Test your changes** - ensure tests pass before creating PR
+- **Test your changes** - run `bash scripts/test.sh` and `go vet ./...` in each touched module before creating PR
 - **Keep PRs focused** - one issue per PR when possible
 
 ## Tools Used
