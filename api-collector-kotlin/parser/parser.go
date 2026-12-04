@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,20 +92,21 @@ func (p *Parser) parseDirectory(dir string, workers int) ([]ParseResult, error) 
 }
 
 // findKotlinFiles returns the .kt files under dir, sorted, outside the
-// directories skipDir names.
+// directories skipDir names. It walks with filepath.WalkDir, which does not
+// stat every file.
 func findKotlinFiles(dir string) ([]string, error) {
 	var files []string
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, walkErr error) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if info.IsDir() {
-			if path != dir && skipDir(info.Name()) {
+		if d.IsDir() {
+			if path != dir && skipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasSuffix(strings.ToLower(info.Name()), ".kt") {
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".kt") {
 			files = append(files, path)
 		}
 		return nil
