@@ -7,11 +7,10 @@ description: Guide how to write test cases in this Go workspace by identifying t
 
 ## Overview
 
-APilot is a Go multi-module workspace (`go.work`), not an IntelliJ plugin. Tests
-use the standard `testing` package with table-driven cases, `t.TempDir()` and
-fixtures under `testdata/`. There is no JUnit, Mockito, PSI or IDE fixture layer;
-do not introduce one. Add tests in the module that owns the code, as `*_test.go`
-files with `TestXxx(t *testing.T)` functions.
+APilot is a Go multi-module workspace (`go.work`). Tests use the standard
+`testing` package with table-driven cases, `t.TempDir()` and fixtures under
+`testdata/`. Add tests in the module that owns the code, as `*_test.go` files
+with `TestXxx(t *testing.T)` functions.
 
 ---
 
