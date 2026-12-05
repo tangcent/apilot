@@ -139,6 +139,6 @@ func (f *TestEndpointFilter) Warnings() []string {
 		noun = "endpoint"
 	}
 	return []string{fmt.Sprintf(
-		"left out %d %s declared in test sources, for example in %s; select a file there, or export the test source directory, to export them",
+		"left out %d %s declared in test sources, for example in %s; select a file there to export them",
 		f.endpoints, noun, f.example)}
 }

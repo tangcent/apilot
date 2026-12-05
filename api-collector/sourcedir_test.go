@@ -123,7 +123,7 @@ func TestLeaveOutTestEndpoints(t *testing.T) {
 			t.Fatalf("want one warning, got %q", warnings)
 		}
 		const want = "left out 3 endpoints declared in test sources, for example in src/test/java/com/example/PingController.java; " +
-			"select a file there, or export the test source directory, to export them"
+			"select a file there to export them"
 		if warnings[0] != want {
 			t.Errorf("warning = %q, want %q", warnings[0], want)
 		}

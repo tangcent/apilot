@@ -216,6 +216,9 @@ func TestDirectoryExportLeavesOutTestEndpoints(t *testing.T) {
 			if !strings.Contains(stderr, "warning: left out 1 endpoint declared in test sources") || !strings.Contains(stderr, tc.leftOut) {
 				t.Errorf("stderr should say that the endpoint of %s was left out, got: %s", tc.leftOut, stderr)
 			}
+			if !strings.Contains(stderr, "; select a file there to export them\n") {
+				t.Errorf("stderr should say how to export what was left out, got: %s", stderr)
+			}
 		})
 	}
 }

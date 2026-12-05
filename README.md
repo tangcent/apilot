@@ -173,7 +173,9 @@ Flags:
 An export of a directory leaves out the endpoints declared in the test source
 sets of a Java or Kotlin module (`src/test`, `src/testFixtures`, `src/jvmTest`,
 ...) and says how many it left out. To export endpoints declared in tests,
-select the files, or export the test source directory itself.
+select the test files, or export the test source directory directly with
+`--collector java` or `--collector kotlin` (it has no build file to detect the
+collector from).
 
 ### Examples
 

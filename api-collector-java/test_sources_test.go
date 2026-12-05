@@ -156,6 +156,45 @@ func TestExportOfADirectoryOfTheProject(t *testing.T) {
 	}
 }
 
+// Two endpoints of one key, the folder, path, method and name, one in the tests
+// and one in the production sources, are exported once, and the production one is
+// the one that is kept, whichever the walk reaches first.
+func TestEndpointOfTheSameKeyInTheTestsAndInTheProductionSources(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{
+		"src/main/java/com/example/ping/PingController.java": testSourcesProject["src/main/java/com/example/ping/PingController.java"],
+		"src/main/java/com/example/ping/PingDto.java":        testSourcesProject["src/main/java/com/example/ping/PingDto.java"],
+		// src/integrationTest comes before src/main in the walk.
+		"src/integrationTest/java/com/example/other/PingController.java": `package com.example.other;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class PingController {
+    @GetMapping("/ping")
+    public FixtureDto ping() { return null; }
+}
+`,
+		"src/integrationTest/java/com/example/other/FixtureDto.java": `package com.example.other;
+
+public class FixtureDto {
+    private String fixtureName;
+}
+`,
+	})
+
+	endpoints, _, _ := collectSelected(t, dir, collector.CollectContext{})
+
+	if got, want := folderNames(endpoints), []string{"PingController"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("endpoints of folders %v, want %v", got, want)
+	}
+	body := endpoints[0].Response.Body
+	if body == nil || body.Fields["pingName"] == nil {
+		t.Errorf("the endpoint of the production sources should be the one kept, with pingName: %s", describe(body))
+	}
+}
+
 // A type declared in the test sources is still there for a production endpoint
 // that returns it, as a module that takes the test fixtures of another does.
 func TestProductionEndpointResolvesATypeOfTheTestFixtures(t *testing.T) {
