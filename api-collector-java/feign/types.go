@@ -56,4 +56,6 @@ type FeignClient struct {
 	ServiceName string // from @FeignClient(name = "...")
 	URL         string // from @FeignClient(url = "...")
 	Endpoints   []Endpoint
+	// FilePath is the file the client is declared in, as the parser read it.
+	FilePath string
 }

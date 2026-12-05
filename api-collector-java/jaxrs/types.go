@@ -63,4 +63,6 @@ type Resource struct {
 	Consumes  []string
 	// Description is the resource class's Javadoc.
 	Description string
+	// FilePath is the file the resource is declared in, as the parser read it.
+	FilePath string
 }

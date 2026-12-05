@@ -222,7 +222,13 @@ func (c *KotlinCollector) Collect(ctx collector.CollectContext) ([]collector.Api
 		sm := springmvc.NewParser(typeResolver)
 		sm.SetSelection(selection)
 		before := len(endpoints)
+		// An export of a directory does not export the endpoints declared in test
+		// sources; they are extracted and resolved all the same.
+		leaveOut := ctx.LeaveOutTestEndpoints()
 		for _, ctrl := range sm.ExtractControllers(results) {
+			if leaveOut.Leaves(ctrl.FilePath, len(ctrl.Endpoints)) {
+				continue
+			}
 			for _, ep := range ctrl.Endpoints {
 				api := springMVCEndpointToAPI(ep, ctrl.Name)
 				api.FolderDescription = ctrl.Description
@@ -233,6 +239,7 @@ func (c *KotlinCollector) Collect(ctx collector.CollectContext) ([]collector.Api
 			matched = append(matched, "spring-mvc")
 		}
 		warnings = append(warnings, sm.Warnings()...)
+		warnings = append(warnings, leaveOut.Warnings()...)
 		unresolved = typeResolver.Unresolved()
 	}
 

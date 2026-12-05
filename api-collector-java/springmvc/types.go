@@ -63,4 +63,6 @@ type Controller struct {
 	Endpoints []Endpoint
 	// Description is the controller's Javadoc.
 	Description string
+	// FilePath is the file the controller is declared in, as the parser read it.
+	FilePath string
 }
