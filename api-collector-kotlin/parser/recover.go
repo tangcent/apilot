@@ -1,26 +1,49 @@
 package parser
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
-// argumentsRead lists the annotations whose arguments the collector reads:
-// request mappings and bindings, Jackson naming, and the documentation
-// annotations. Every other annotation is only ever checked for presence
-// (@NotNull, @Valid) or ignored, so its arguments carry nothing the export
-// uses.
+// argumentsRead lists the annotations whose arguments anything reads once the
+// file is parsed: request mappings and bindings, the documentation annotations,
+// the deprecation message (@Deprecated), Jackson naming and value forms
+// (@JsonProperty, @JsonIgnore, @JsonValue, @JsonRawValue, @JsonFormat,
+// @JsonSerialize), and the retention of a composed annotation (@Retention). Every
+// other annotation is only ever checked for presence (@NotNull, @Valid) or
+// ignored, so its arguments carry nothing the export uses.
+//
+// The recovery blanks the arguments of every annotation outside this list, so the
+// list has to cover every reader of Annotation.Params, in this module and in the
+// Java packages it hands annotations to (doc, resolver, springmvc). An annotation
+// missing here has its arguments dropped, silently, from a file the grammar
+// rejects. A reader of the arguments of another annotation belongs in the same
+// change as its name in this list.
 var argumentsRead = map[string]bool{
 	"RequestMapping": true, "GetMapping": true, "PostMapping": true, "PutMapping": true,
 	"DeleteMapping": true, "PatchMapping": true,
 	"RequestParam": true, "PathVariable": true, "RequestHeader": true, "CookieValue": true,
 	"RequestPart": true, "RequestBody": true,
 	"RestController": true, "Controller": true,
-	"JsonProperty": true, "JsonIgnore": true,
+	"JsonProperty": true, "JsonIgnore": true, "JsonValue": true, "JsonRawValue": true,
+	"JsonFormat": true, "JsonSerialize": true,
 	"ApiOperation": true, "ApiParam": true, "ApiModelProperty": true,
 	"Operation": true, "Parameter": true, "Schema": true,
+	"Deprecated": true, "Retention": true,
+}
+
+// argumentsOptional lists the annotations of argumentsRead whose arguments the
+// recovery gives up when it cannot read the file with them in place: a note, a
+// format, a serializer, a switch. Without them a declaration still reads, and a
+// declaration that does not read is worth more than they are. Mappings, bindings
+// and the documentation annotations are never given up, since an endpoint or a
+// field read without them is wrong, not just short.
+var argumentsOptional = map[string]bool{
+	"Deprecated": true, "JsonFormat": true, "JsonSerialize": true,
+	"JsonValue": true, "JsonRawValue": true, "Retention": true,
 }
 
 // IsControllerAnnotation reports whether an annotation, by the simple name the
@@ -41,6 +64,12 @@ func IsControllerAnnotation(name string) bool {
 // blanked out (positions and line numbers are kept) and the file is parsed
 // again.
 //
+// A few annotations, argumentsOptional, are read but are worth less than the
+// declaration they sit in. The file is read with their arguments in place when
+// that parses and reads the same as without them; otherwise their arguments are
+// blanked out as well, and each is named in a warning. This second text is the
+// one the second step reads, and it is what the recovery has always read.
+//
 // If the grammar still reports an error, each top-level declaration is parsed
 // on its own. The grammar's own recovery cannot be trusted across
 // declarations: one broken member can turn its class, and every declaration
@@ -54,23 +83,48 @@ func IsControllerAnnotation(name string) bool {
 // A file that declares a controller still fails the run: skipping part of it
 // could drop endpoints silently.
 func (p *Parser) parseDamaged(path string, source []byte, firstErrorLine uint) (*ParseResult, error) {
-	blanked := blankUnreadAnnotationArguments(source)
-	tree := p.parser.Parse(blanked, nil)
-	if tree == nil {
-		return nil, fmt.Errorf("parsing %s: parser returned no tree", path)
+	// kept has the arguments of the annotations nothing reads blanked out;
+	// blanked has those of the optional annotations blanked out as well.
+	kept := blankUnreadAnnotationArguments(source)
+	optional := optionalArguments(kept)
+	blanked := kept
+	if len(optional) > 0 {
+		blanked = blankOptionalAnnotationArguments(kept)
 	}
-	defer tree.Close()
-	root := tree.RootNode()
-	if root == nil {
-		return nil, fmt.Errorf("parsing %s: empty syntax tree", path)
+	keptTree, keptRoot, err := p.parseText(path, kept)
+	if err != nil {
+		return nil, err
+	}
+	defer keptTree.Close()
+	root := keptRoot
+	if len(optional) > 0 {
+		blankedTree, blankedRoot, err := p.parseText(path, blanked)
+		if err != nil {
+			return nil, err
+		}
+		defer blankedTree.Close()
+		root = blankedRoot
 	}
 
 	result := &ParseResult{FilePath: path}
-	if !root.HasError() {
+	// The text with the optional arguments in place is read when it parses, and
+	// reads the same as the text without them. If it parses but reads another
+	// way, blanking the arguments changed what the grammar made of the file, and
+	// the text without them is the one to trust, as it always was.
+	useKept := !keptRoot.HasError()
+	if useKept && len(optional) > 0 && !root.HasError() && !readsTheSame(path, keptRoot, kept, root, blanked) {
+		useKept = false
+	}
+	if useKept || !root.HasError() {
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
 			"%s:%d: the Kotlin grammar could not parse this file as written; it was read with the arguments of "+
 				"annotations the export does not use (such as validation messages) ignored", path, firstErrorLine))
-		extractFile(root, blanked, path, result, false)
+		if useKept {
+			extractFile(keptRoot, kept, path, result, false)
+		} else {
+			result.Warnings = append(result.Warnings, notReadWarnings(path, optional)...)
+			extractFile(root, blanked, path, result, false)
+		}
 		return result, nil
 	}
 
@@ -96,6 +150,123 @@ func (p *Parser) parseDamaged(path string, source []byte, firstErrorLine uint) (
 		dtree.Close()
 	}
 	return result, nil
+}
+
+// parseText parses text, and fails when the parser gives no tree.
+func (p *Parser) parseText(path string, text []byte) (*tree_sitter.Tree, *tree_sitter.Node, error) {
+	tree := p.parser.Parse(text, nil)
+	if tree == nil {
+		return nil, nil, fmt.Errorf("parsing %s: parser returned no tree", path)
+	}
+	root := tree.RootNode()
+	if root == nil {
+		tree.Close()
+		return nil, nil, fmt.Errorf("parsing %s: empty syntax tree", path)
+	}
+	return tree, root, nil
+}
+
+// optionalArgument is an annotation of argumentsOptional written with
+// arguments: its name, and the line its argument list starts on.
+type optionalArgument struct {
+	name string
+	line int
+}
+
+// optionalArguments lists the annotations of argumentsOptional in code that are
+// written with arguments, in source order. The text is the one the arguments of
+// the annotations outside argumentsRead are already blanked in, so an annotation
+// inside one of those is not there to list.
+func optionalArguments(blanked []byte) []optionalArgument {
+	var out []optionalArgument
+	forEachAnnotation(blanked, func(name string, args int) {
+		if args < 0 || !argumentsOptional[name] {
+			return
+		}
+		closing := matchParen(blanked, args)
+		if closing < 0 || len(bytes.TrimSpace(blanked[args+1:closing])) == 0 {
+			return
+		}
+		out = append(out, optionalArgument{name: name, line: 1 + bytes.Count(blanked[:args], []byte("\n"))})
+	})
+	return out
+}
+
+// notReadWarnings names each annotation whose arguments were given up.
+func notReadWarnings(path string, annotations []optionalArgument) []string {
+	out := make([]string, 0, len(annotations))
+	for _, o := range annotations {
+		out = append(out, fmt.Sprintf("%s:%d: the arguments of @%s were not read because the Kotlin grammar could not parse them",
+			path, o.line, o.name))
+	}
+	return out
+}
+
+// readsTheSame reports whether two parses of the same file, one of the text with
+// the optional arguments in place and one of the text without them, read the same
+// structure (see sameReading).
+func readsTheSame(path string, a *tree_sitter.Node, aSource []byte, b *tree_sitter.Node, bSource []byte) bool {
+	ra, rb := &ParseResult{FilePath: path}, &ParseResult{FilePath: path}
+	extractFile(a, aSource, path, ra, false)
+	extractFile(b, bSource, path, rb, false)
+	return sameReading(ra, rb)
+}
+
+// sameReading reports whether two readings hold the same structure: the same
+// classes, with the same fields, enum constants, functions, supertypes and
+// annotation names, and the same type aliases. The arguments of the annotations
+// are what differs between the text with the optional arguments in place and the
+// text without them, and are not compared.
+func sameReading(ra, rb *ParseResult) bool {
+	if (ra.Error == nil) != (rb.Error == nil) {
+		return false
+	}
+	ta, tb := readTokens(ra), readTokens(rb)
+	if len(ta) != len(tb) {
+		return false
+	}
+	for token := range ta {
+		if !tb[token] {
+			return false
+		}
+	}
+	return true
+}
+
+// readTokens lists what a reading holds, one token for each class, field, enum
+// constant, function, supertype, annotation name and type alias.
+func readTokens(result *ParseResult) map[string]bool {
+	tokens := map[string]bool{}
+	for _, c := range result.Classes {
+		key := c.Package + "|" + c.Outer + "|" + c.Name + "|"
+		tokens[key] = true
+		tokens[key+"super:"+c.SuperClass] = true
+		for _, iface := range c.Interfaces {
+			tokens[key+"interface:"+iface] = true
+		}
+		for _, value := range c.EnumValues {
+			tokens[key+"enum:"+value] = true
+		}
+		for _, ann := range c.Annotations {
+			tokens[key+"annotation:"+ann.Name] = true
+		}
+		for _, f := range c.Fields {
+			tokens[key+"field:"+f.Name] = true
+			for _, ann := range f.Annotations {
+				tokens[key+"field:"+f.Name+":annotation:"+ann.Name] = true
+			}
+		}
+		for _, m := range c.Methods {
+			tokens[key+"function:"+m.Name] = true
+			for _, ann := range m.Annotations {
+				tokens[key+"function:"+m.Name+":annotation:"+ann.Name] = true
+			}
+		}
+	}
+	for _, alias := range result.TypeAliases {
+		tokens["alias:"+alias.Name] = true
+	}
+	return tokens
 }
 
 // declarationDamaged reports whether a declaration holds a syntax error that
@@ -323,9 +494,19 @@ func nextCode(source []byte, i int) int {
 // every annotation whose arguments the collector does not read. Line breaks are
 // kept so reported line numbers stay true.
 func blankUnreadAnnotationArguments(source []byte) []byte {
+	return blankAnnotationArguments(source, func(name string) bool { return !argumentsRead[name] })
+}
+
+// blankOptionalAnnotationArguments does the same for the annotations of
+// argumentsOptional.
+func blankOptionalAnnotationArguments(source []byte) []byte {
+	return blankAnnotationArguments(source, func(name string) bool { return argumentsOptional[name] })
+}
+
+func blankAnnotationArguments(source []byte, blank func(name string) bool) []byte {
 	out := append([]byte(nil), source...)
 	forEachAnnotation(source, func(name string, args int) {
-		if args < 0 || argumentsRead[name] {
+		if args < 0 || !blank(name) {
 			return
 		}
 		if closing := matchParen(source, args); closing > 0 {
