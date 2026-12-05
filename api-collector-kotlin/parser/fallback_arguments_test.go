@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const notRead = "the arguments of @%s were not read because the Kotlin grammar could not parse them"
+const notRead = "the arguments of @%s were not read: the Kotlin grammar could only read this file without them"
 
 // The grammar rejects the argument list that follows a property initialised to
 // null when it is written like this. @Range is not read, so blanking it makes the
@@ -166,6 +166,58 @@ func TestFallbackKeepsEveryFieldOfClassesWithOptionalArguments(t *testing.T) {
 		"the Kotlin grammar could not parse this file as written",
 		"src/File.kt:16: " + fmt.Sprintf(notRead, "JsonFormat"),
 		"src/File.kt:24: " + fmt.Sprintf(notRead, "Deprecated"),
+	}
+	if len(result.Warnings) != len(want) {
+		t.Fatalf("warnings = %q, want %d: %q", result.Warnings, len(want), want)
+	}
+	for i := range want {
+		if !strings.Contains(result.Warnings[i], want[i]) {
+			t.Errorf("warning %d = %q, want it to contain %q", i, result.Warnings[i], want[i])
+		}
+	}
+}
+
+// Both texts can parse and still read differently: here the scanner takes the
+// "@Deprecated(" inside the name of a function for an annotation, so blanking its
+// arguments also blanks the property after it. The text with the arguments in
+// place reads the property, the text without them does not, and the recovery
+// keeps to the second, as it always did, naming the annotation that lost its
+// arguments.
+func TestFallbackReadsTheSecondTextWhenTheTwoTextsReadDifferently(t *testing.T) {
+	source := "package g\n\nclass Z {\n    var a: String? = null\n    @Size(max = (1) , min = 0)\n    var b: String? = null\n}\n\n" +
+		"class Spec {\n    fun `a @Deprecated( b`() = 1; var c: String? = null; fun `d )`() = 2\n}\n"
+	fields := func(result *ParseResult, class string) []string {
+		var names []string
+		for _, field := range classNamed(t, result, class).Fields {
+			names = append(names, field.Name)
+		}
+		return names
+	}
+
+	// Both texts parse, and the first reads the property that the second loses.
+	p := newTestParser(t)
+	kept := blankUnreadAnnotationArguments([]byte(source))
+	blanked := blankOptionalAnnotationArguments(kept)
+	keptTree, blankedTree := p.parser.Parse(kept, nil), p.parser.Parse(blanked, nil)
+	defer keptTree.Close()
+	defer blankedTree.Close()
+	if keptTree.RootNode().HasError() || blankedTree.RootNode().HasError() {
+		t.Fatal("both texts should parse")
+	}
+	if readsTheSame("src/Spec.kt", keptTree.RootNode(), kept, blankedTree.RootNode(), blanked) {
+		t.Fatal("the two texts should read differently")
+	}
+
+	result := parseSource(t, "src/Spec.kt", source)
+	if got, want := fields(result, "Z"), []string{"a", "b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("fields of Z = %v, want %v", got, want)
+	}
+	if got := fields(result, "Spec"); len(got) != 0 {
+		t.Errorf("fields of Spec = %v, want none, as the text without the arguments reads it", got)
+	}
+	want := []string{
+		"the Kotlin grammar could not parse this file as written",
+		"src/Spec.kt:10: " + fmt.Sprintf(notRead, "Deprecated"),
 	}
 	if len(result.Warnings) != len(want) {
 		t.Fatalf("warnings = %q, want %d: %q", result.Warnings, len(want), want)

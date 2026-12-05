@@ -196,7 +196,7 @@ func optionalArguments(blanked []byte) []optionalArgument {
 func notReadWarnings(path string, annotations []optionalArgument) []string {
 	out := make([]string, 0, len(annotations))
 	for _, o := range annotations {
-		out = append(out, fmt.Sprintf("%s:%d: the arguments of @%s were not read because the Kotlin grammar could not parse them",
+		out = append(out, fmt.Sprintf("%s:%d: the arguments of @%s were not read: the Kotlin grammar could only read this file without them",
 			path, o.line, o.name))
 	}
 	return out

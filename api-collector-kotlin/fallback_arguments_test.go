@@ -105,8 +105,8 @@ class DtoController {
 	}
 	warnings := strings.Join(c.Warnings(), "\n")
 	for _, want := range []string{
-		"Dto.kt:16: the arguments of @JsonFormat were not read",
-		"Dto.kt:24: the arguments of @Deprecated were not read",
+		"Dto.kt:16: the arguments of @JsonFormat were not read: the Kotlin grammar could only read this file without them",
+		"Dto.kt:24: the arguments of @Deprecated were not read: the Kotlin grammar could only read this file without them",
 	} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("expected a warning containing %q, got:\n%s", want, warnings)
