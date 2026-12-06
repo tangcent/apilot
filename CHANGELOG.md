@@ -1,3 +1,18 @@
+## [0.1.6] - 2026-12-06
+
+### Changed
+- leave out the endpoints of test sources when exporting a directory
+
+### Fixed
+- fix(kotlin): keep the arguments the export reads when the grammar falls back
+- fix(skills): align agent skills with the Go workspace (#255)
+
+### Improved
+- perf: skip build output when walking Java sources, and walk with WalkDir
+- docs(skills): state the test stack without negating the old one (#259)
+
+---
+
 ## [0.1.5] - 2026-12-04
 
 ### Fixed
