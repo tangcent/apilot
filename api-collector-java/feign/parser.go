@@ -138,6 +138,7 @@ func (p *Parser) extractClient(class parser.Class, typeResolver *resolver.TypeRe
 			ServiceName: name,
 			URL:         ann.Params["url"],
 			Endpoints:   endpoints,
+			FilePath:    class.FilePath,
 		}
 	}
 
@@ -159,6 +160,7 @@ func (p *Parser) extractClient(class parser.Class, typeResolver *resolver.TypeRe
 				Name:      class.Name,
 				Package:   class.Package,
 				Endpoints: endpoints,
+				FilePath:  class.FilePath,
 			}
 		}
 	}

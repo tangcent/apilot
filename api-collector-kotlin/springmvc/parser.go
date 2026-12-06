@@ -92,6 +92,7 @@ func (p *Parser) extractController(class *ktparser.Class) *Controller {
 		BasePath:    basePath,
 		Endpoints:   endpoints,
 		Description: javadoc.CleanJavaDoc(class.KDoc),
+		FilePath:    class.FilePath,
 	}
 }
 

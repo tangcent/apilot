@@ -124,6 +124,7 @@ func (p *Parser) extractController(class parser.Class, typeResolver *resolver.Ty
 		BasePath:    basePath,
 		Endpoints:   endpoints,
 		Description: class.JavaDoc,
+		FilePath:    class.FilePath,
 	}
 }
 

@@ -204,6 +204,10 @@ func (c *JavaCollector) collect(ctx collector.CollectContext, convert func(javaT
 	// from more than one framework.
 	unresolved := collector.NewUnresolvedSet()
 
+	// An export of a directory does not export the endpoints declared in test
+	// sources; they are extracted and resolved all the same.
+	leaveOut := ctx.LeaveOutTestEndpoints()
+
 	if frameworks["spring-mvc"] {
 		sm := springmvc.NewParser()
 		if depResolver != nil {
@@ -216,6 +220,9 @@ func (c *JavaCollector) collect(ctx collector.CollectContext, convert func(javaT
 		controllers := sm.ExtractControllers(results)
 		warnings = append(warnings, sm.Warnings()...)
 		for _, ctrl := range controllers {
+			if leaveOut.Leaves(ctrl.FilePath, len(ctrl.Endpoints)) {
+				continue
+			}
 			for _, ep := range ctrl.Endpoints {
 				api := springmvcEndpointToAPI(ep, ctrl.Name)
 				api.FolderDescription = ctrl.Description
@@ -237,6 +244,9 @@ func (c *JavaCollector) collect(ctx collector.CollectContext, convert func(javaT
 		jr.SetSelection(selection)
 		before := len(endpoints)
 		for _, res := range jr.ExtractResources(results) {
+			if leaveOut.Leaves(res.FilePath, len(res.Endpoints)) {
+				continue
+			}
 			for _, ep := range res.Endpoints {
 				api := jaxrsEndpointToAPI(ep, res.Name)
 				api.FolderDescription = res.Description
@@ -259,6 +269,9 @@ func (c *JavaCollector) collect(ctx collector.CollectContext, convert func(javaT
 		fg.SetSelection(selection)
 		before := len(endpoints)
 		for _, client := range fg.ExtractClients(results) {
+			if leaveOut.Leaves(client.FilePath, len(client.Endpoints)) {
+				continue
+			}
 			for _, ep := range client.Endpoints {
 				endpoints = append(endpoints, feignEndpointToAPI(ep, client.Name))
 			}
@@ -267,6 +280,8 @@ func (c *JavaCollector) collect(ctx collector.CollectContext, convert func(javaT
 			matched = append(matched, "feign")
 		}
 	}
+
+	warnings = append(warnings, leaveOut.Warnings()...)
 
 	c.mu.Lock()
 	c.unresolved = unresolved.Counts()

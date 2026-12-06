@@ -164,6 +164,7 @@ func (p *Parser) extractResource(class parser.Class, typeResolver *resolver.Type
 		Produces:    classProduces,
 		Consumes:    classConsumes,
 		Description: class.JavaDoc,
+		FilePath:    class.FilePath,
 	}
 }
 
