@@ -214,7 +214,7 @@ own environment:
 
 | Language | Prerequisite | What happens without it |
 |----------|--------------|--------------------------|
-| Java, Kotlin | [`maven-indexer-cli`](https://github.com/tangcent/maven-indexer-mcp) on PATH (`npm install -g maven-indexer-cli`); 1.2.0 or later to read types at the project's versions (full pinning needs maven-indexer-mcp#28) | Resolution is skipped; a warning names the tool and the number of declared dependencies affected |
+| Java, Kotlin | [`maven-indexer-cli`](https://github.com/tangcent/maven-indexer-mcp) on PATH (`npm install -g maven-indexer-cli`); 1.3.0 or later reads types from the project's dependency jars with no index to build (older CLIs need one, see below) | Resolution is skipped; a warning names the tool and the number of declared dependencies affected |
 | Go       | `go` toolchain on PATH (reads the module cache) | Resolution is skipped; a warning names the missing toolchain |
 | Node.js  | `npm install` run (reads `node_modules`) | Resolution is skipped; a warning says to install first |
 | Python   | A discoverable environment: project `.venv`/`venv`/`env`, `CONDA_PREFIX`, or `python` on PATH | Resolution is skipped; a warning says which environment to activate |
@@ -267,12 +267,27 @@ but on released CLIs up to 1.2.1 most types are still read from the version
 the index holds and are reported as unpinned. It asks the indexer for the
 project's dependency tree first: the indexer runs
 `mvn dependency:tree` (or `gradle dependencies`) once and caches the result per
-build file, so the first export of a project takes as long as that command, and
-later ones do not. A CLI that has the `serve` command answers the tree and
-every class lookup of an export from one long-running process; a CLI without
-it is started once per lookup, with the same result.
+build file, so the first export of a project, and the first after its build
+file changes, takes as long as that command, and later ones do not. A CLI that
+has the `serve` command (1.2.3 or later) answers the tree and every class
+lookup of an export from one long-running process; a CLI without it is started
+once per lookup, with the same result.
 An older CLI still resolves types, from the version the
 index holds, and a warning says so.
+
+From maven-indexer-cli 1.3.0, the indexer reads each class from the jars of
+the project's dependency tree in the local Maven or Gradle repository, at the
+versions the tree names
+([maven-indexer-mcp#33](https://github.com/tangcent/maven-indexer-mcp/pull/33)),
+so no index has to be built first, and a version or a snapshot class that no
+index holds is read all the same. `mvn dependency:tree` downloads POMs only,
+so the jar of a version the project has not been built with may be missing; the
+class is then read from another local version of the same artifact and listed
+as read from another version. When the tree command fails or does not finish,
+the indexer approximates the tree from the build files of the project's modules
+and the POMs in the local repository, and a warning says that the tree is
+unavailable. Up to 1.2.3, a class is found only through the indexer's index,
+and a type stays unresolved until an index that holds it is built (see below).
 
 A call to the indexer that does not finish is ended: after two minutes, or five
 for the dependency tree. A tree that is not read in time is reported as one that
@@ -282,19 +297,21 @@ lookup, and the types after it are not looked up and are reported as unresolved.
 
 Whenever a type may come from a version other than the project's, a warning
 says why: the tree could not be resolved, or the version it names is not
-indexed. Types the indexer reports reading from another version are listed
-with the version each was read from, and a lookup that fails is listed with
-the reason. Up to maven-indexer-cli 1.2.1, the indexer pins only the classes
+indexed (from 1.3.0: its jar is not in the local repository). Types the
+indexer reports reading from another version are listed with the version each
+was read from, and a lookup that fails is listed with the reason. Up to maven-indexer-cli 1.2.1, the indexer pins only the classes
 of the first artifact of the tree it has indexed, which is often the project
 itself ([maven-indexer-mcp#28](https://github.com/tangcent/maven-indexer-mcp/pull/28));
 the other classes are read from the version the index holds and listed in
 that warning.
 
-The indexer's default index keeps one version per artifact. To read the exact
-versions your projects use, index all versions of your own libraries into an
-index of their own, which is fast because the scope is small. The indexer reads
-both variables from the environment, so keep them set when you run
-`apilot export`:
+With maven-indexer-cli 1.3.0 or later there is no index to build or refresh
+for these lookups. Up to 1.2.3, build the index before the first export
+(`maven-indexer-cli refresh-index`). The indexer's default index keeps one
+version per artifact. To read the exact versions your projects use, index all
+versions of your own libraries into an index of their own, which is fast
+because the scope is small. The indexer reads both variables from the
+environment, so keep them set when you run `apilot export`:
 
 ```bash
 export DB_FILE="$HOME/.maven-indexer-mcp/my-libraries.sqlite"
