@@ -249,12 +249,14 @@ func TestFormatUsesTheTokenOfTheProject(t *testing.T) {
 }
 
 // The server is the one given with --params, else the yapi.server.<project>
-// setting of the exported project, else the yapi.server setting.
+// setting of the exported project, else the yapi.server setting. Each fake
+// server knows only the token of its project, so a save also shows which token
+// reached which server.
 func TestFormatUsesTheServerOfTheProject(t *testing.T) {
 	servers := map[string]*fakeYapi{}
 	urls := map[string]string{}
-	for _, name := range []string{"default", "orders", "param"} {
-		yapi := &fakeYapi{token: "secret", categories: map[string]int64{}, existing: map[string]int64{}}
+	for name, token := range map[string]string{"default": "global-token", "orders": "orders-token", "param": "orders-token"} {
+		yapi := &fakeYapi{token: token, categories: map[string]int64{}, existing: map[string]int64{}}
 		server := httptest.NewServer(yapi)
 		defer server.Close()
 		servers[name] = yapi
@@ -270,7 +272,10 @@ func TestFormatUsesTheServerOfTheProject(t *testing.T) {
 		{"an export that names no project", `{}`, "default"},
 		{"a server given with --params", `{"projectName":"orders","server":"` + urls["param"] + `"}`, "param"},
 		{"an empty server in --params", `{"projectName":"orders","server":""}`, "orders"},
+		{"a server of spaces in --params", `{"projectName":"orders","server":"  "}`, "orders"},
 		{"a project named like the start of another", `{"projectName":"order"}`, "default"},
+		{"a project whose server is only a slash", `{"projectName":"slash"}`, "default"},
+		{"a project whose server is only spaces", `{"projectName":"blank"}`, "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, yapi := range servers {
@@ -278,8 +283,11 @@ func TestFormatUsesTheServerOfTheProject(t *testing.T) {
 			}
 			settings := mapSettings{
 				"yapi.server":        urls["default"],
-				"yapi.server.orders": urls["orders"] + "/",
-				"yapi.token":         "secret",
+				"yapi.server.orders": " " + urls["orders"] + "/ ",
+				"yapi.server.slash":  "/",
+				"yapi.server.blank":  "  ",
+				"yapi.token":         "global-token",
+				"yapi.token.orders":  "orders-token",
 			}
 			var warnings strings.Builder
 			f := &YapiFormatter{client: http.DefaultClient, warnings: &warnings}
@@ -296,8 +304,12 @@ func TestFormatUsesTheServerOfTheProject(t *testing.T) {
 				t.Errorf("result names server %s, want %s", res.Server, urls[tc.want])
 			}
 			for name, yapi := range servers {
-				if saved := len(yapi.saved); (name == tc.want) != (saved == 1) {
-					t.Errorf("server %s saved %d interfaces, want it saved on %s", name, saved, tc.want)
+				want := 0
+				if name == tc.want {
+					want = 1
+				}
+				if saved := len(yapi.saved); saved != want {
+					t.Errorf("server %s saved %d interfaces, want %d", name, saved, want)
 				}
 			}
 			if warnings.Len() != 0 {
@@ -329,6 +341,9 @@ func TestFormatWithoutTokenSaysWhichSettingToSet(t *testing.T) {
 		{"the project's own server", `{"projectName":"billing"}`, mapSettings{"yapi.server": "https://yapi.example.com", "yapi.server.billing": "https://yapi-b.example.com"},
 			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
 		{"only the project's own server", `{"projectName":"billing"}`, mapSettings{"yapi.server.billing": "https://yapi-b.example.com"},
+			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
+		{"the project's own server and only yapi.token", `{"projectName":"billing"}`,
+			mapSettings{"yapi.server": "https://yapi.example.com", "yapi.server.billing": "https://yapi-b.example.com", "yapi.token": "global-token"},
 			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
 		{"no server", `{"projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"}, nil},
 	} {

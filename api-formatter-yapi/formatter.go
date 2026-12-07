@@ -30,7 +30,7 @@ type Params struct {
 	Server string `json:"server"`
 	// Token is the YApi project token. Without it, the yapi.token.<project>
 	// setting of the exported project is the default, then the yapi.token
-	// setting.
+	// setting, which is not sent to the project's own yapi.server.<project>.
 	Token string `json:"token"`
 	// Rules names extra EasyYapi rules files (paths or URLs), read after the
 	// .easy.api.config files found in the project.
@@ -69,7 +69,7 @@ func (f *YapiFormatter) RequiredSettings() []formatter.SettingDef {
 		},
 		{
 			Key:         "yapi.token",
-			Description: "YApi project token, used for every project without a token of its own",
+			Description: "YApi project token, used for every project without a token of its own, except on a project's own yapi.server.<project>",
 		},
 		{
 			Key:         "yapi.token.<project>",
@@ -83,8 +83,21 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 	if err := opts.DecodeParams(&p); err != nil {
 		return nil, err
 	}
-	server := strings.TrimRight(firstNonEmpty(p.Server, setting(opts, projectKey("yapi.server", p.ProjectName)), setting(opts, "yapi.server")), "/")
-	token := firstNonEmpty(p.Token, setting(opts, projectKey("yapi.token", p.ProjectName)), setting(opts, "yapi.token"))
+	// yapi.token belongs to a project on another server than a project's own
+	// yapi.server.<project>, so it is not sent there: such a project needs a
+	// token of its own.
+	server, ownServer := serverURL(p.Server), false
+	if server == "" && p.ProjectName != "" {
+		server = serverURL(setting(opts, projectKey("yapi.server", p.ProjectName)))
+		ownServer = server != ""
+	}
+	if server == "" {
+		server = serverURL(setting(opts, "yapi.server"))
+	}
+	token := firstNonEmpty(p.Token, setting(opts, projectKey("yapi.token", p.ProjectName)))
+	if token == "" && !ownServer {
+		token = setting(opts, "yapi.token")
+	}
 
 	rules, err := LoadRules(p.SourceDir, p.Rules, HTTPFetcher(f.client))
 	if err != nil {
@@ -164,6 +177,12 @@ func projectKey(base, project string) string {
 		return base
 	}
 	return base + "." + project
+}
+
+// serverURL is a server setting without surrounding spaces and trailing
+// slashes, so a value of only those counts as unset.
+func serverURL(s string) string {
+	return strings.TrimRight(strings.TrimSpace(s), "/")
 }
 
 // commandArg writes s as one argument of a command to copy into a shell:
