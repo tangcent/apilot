@@ -2,9 +2,10 @@
 //
 // With a YApi server and a project token, the endpoints are saved to that
 // project through YApi's open API and the formatter prints what it created,
-// updated or failed to save. Without them it prints the interfaces in the JSON
-// shape YApi's "data import" accepts, so the export can be checked or imported
-// by hand.
+// updated or failed to save. Without a server or without a token it prints the
+// interfaces in the JSON shape YApi's "data import" accepts, so the export can
+// be checked or imported by hand; with a server and no token, a warning names
+// the setting that holds the project's token.
 package yapi
 
 import (
@@ -58,11 +59,11 @@ func (f *YapiFormatter) RequiredSettings() []formatter.SettingDef {
 	return []formatter.SettingDef{
 		{
 			Key:         "yapi.server",
-			Description: "YApi server URL, e.g. https://yapi.example.com; with yapi.token set, the export is saved to YApi",
+			Description: "YApi server URL, e.g. https://yapi.example.com; with a token for the exported project, the export is saved to YApi",
 		},
 		{
 			Key:         "yapi.token",
-			Description: "YApi project token: the project the endpoints are saved to",
+			Description: "YApi project token, used for every project without a token of its own",
 		},
 		{
 			Key:         "yapi.token.<project>",
@@ -77,7 +78,7 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 		return nil, err
 	}
 	server := strings.TrimRight(firstNonEmpty(p.Server, setting(opts, "yapi.server")), "/")
-	token := firstNonEmpty(p.Token, projectSetting(opts, "yapi.token", p.ProjectName), setting(opts, "yapi.token"))
+	token := firstNonEmpty(p.Token, setting(opts, tokenKey(p.ProjectName)), setting(opts, "yapi.token"))
 
 	rules, err := LoadRules(p.SourceDir, p.Rules, HTTPFetcher(f.client))
 	if err != nil {
@@ -93,7 +94,7 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 		if server != "" && f.warnings != nil {
 			fmt.Fprintf(f.warnings, "warning: no YApi token for this project, so the endpoints are printed as YApi import JSON instead of saved to %s; "+
 				"copy the token of its YApi project (project settings, token) and run: apilot set %s <token>\n",
-				server, tokenKey(p.ProjectName))
+				server, commandArg(tokenKey(p.ProjectName)))
 		}
 		return json.MarshalIndent(importDocument(interfaces), "", "  ")
 	}
@@ -149,15 +150,6 @@ func setting(opts formatter.FormatOptions, key string) string {
 	return opts.Settings.Get(key)
 }
 
-// projectSetting reads the setting key.<project>, the value of key for one
-// project; there is none for an export that names no project.
-func projectSetting(opts formatter.FormatOptions, key, project string) string {
-	if project == "" {
-		return ""
-	}
-	return setting(opts, key+"."+project)
-}
-
 // tokenKey is the setting that holds the token of the project: its own
 // yapi.token.<project>, or yapi.token when the export names no project.
 func tokenKey(project string) string {
@@ -165,4 +157,16 @@ func tokenKey(project string) string {
 		return "yapi.token"
 	}
 	return "yapi.token." + project
+}
+
+// commandArg writes s as one argument of a command to copy into a shell:
+// quoted when it holds anything but letters, digits, dots, dashes and
+// underscores, such as the spaces of a directory name.
+func commandArg(s string) string {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
+			return `"` + s + `"`
+		}
+	}
+	return s
 }

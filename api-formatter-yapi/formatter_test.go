@@ -215,6 +215,7 @@ func TestFormatUsesTheTokenOfTheProject(t *testing.T) {
 		{"a project without one", `{"projectName":"billing"}`, "global-token"},
 		{"an export that names no project", `{}`, "global-token"},
 		{"a token given with --params", `{"projectName":"orders","token":"param-token"}`, "param-token"},
+		{"an empty token in --params", `{"projectName":"orders","token":""}`, "orders-token"},
 		{"a project named like the start of another", `{"projectName":"order"}`, "global-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,6 +263,8 @@ func TestFormatWithoutTokenSaysWhichSettingToSet(t *testing.T) {
 			[]string{"https://yapi.example.com", "apilot set yapi.token.billing <token>"}},
 		{"no project", `{}`, mapSettings{"yapi.server": "https://yapi.example.com"},
 			[]string{"apilot set yapi.token <token>"}},
+		{"a project whose name has spaces", `{"projectName":"My Proj (v2)"}`, mapSettings{"yapi.server": "https://yapi.example.com"},
+			[]string{`apilot set "yapi.token.My Proj (v2)" <token>`}},
 		{"the server given with --params", `{"server":"https://yapi.example.com","projectName":"billing"}`, mapSettings{},
 			[]string{"apilot set yapi.token.billing <token>"}},
 		{"no server", `{"projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"}, nil},

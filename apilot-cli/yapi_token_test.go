@@ -47,7 +47,9 @@ func (y *tokenYapi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/interface/list":
 		reply(map[string]any{"count": 0, "list": []any{}})
 	case "/api/interface/save":
-		y.saved = append(y.saved, token+" "+strings.ToUpper(body["method"].(string))+" "+body["path"].(string))
+		method, _ := body["method"].(string)
+		path, _ := body["path"].(string)
+		y.saved = append(y.saved, token+" "+strings.ToUpper(method)+" "+path)
 		reply([]any{})
 	default:
 		http.NotFound(w, r)
@@ -62,26 +64,32 @@ func (y *tokenYapi) take() []string {
 	return saved
 }
 
+// pingFile is the controller of a project written by writeNamedProject.
+const pingFile = "src/main/java/com/example/ping/PingController.java"
+
 // writeNamedProject writes a Maven project of one controller into a directory
 // of the given name and returns it.
 func writeNamedProject(t *testing.T, name, path string) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), name)
-	files := map[string]string{
-		"pom.xml": testSourcesPom,
-		"src/main/java/com/example/ping/PingController.java": javaController("PingController", path, "String"),
-	}
-	for rel, content := range files {
-		file := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
+	dir := writeProject(t, map[string]string{
+		name + "/pom.xml":     testSourcesPom,
+		name + "/" + pingFile: javaController("PingController", path, "String"),
+	})
+	return filepath.Join(dir, name)
 }
+
+const shopParentPom = `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>shop-parent</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>order-service</module>
+  </modules>
+</project>
+`
 
 // useSettings points the CLI at a configuration directory holding settings.
 func useSettings(t *testing.T, settings map[string]string) {
@@ -119,9 +127,55 @@ func TestYapiExportUsesTheTokenOfTheProject(t *testing.T) {
 		want string
 	}{
 		{"a directory", []string{orders}, "orders-token GET /orders"},
-		{"a file of it", []string{filepath.Join(orders, "src", "main", "java", "com", "example", "ping", "PingController.java")}, "orders-token GET /orders"},
+		{"a file of it", []string{filepath.Join(orders, filepath.FromSlash(pingFile))}, "orders-token GET /orders"},
 		{"a directory of it, with --project-root", []string{filepath.Join(orders, "src"), "--project-root", orders}, "orders-token GET /orders"},
+		{"a project name in --params, which the engine replaces", []string{orders, "--params", `{"projectName":"billing-service"}`}, "orders-token GET /orders"},
 		{"a project without its own token", []string{billing}, "global-token GET /billing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"export"}, tc.args...)
+			args = append(args, "--formatter", "yapi", "--no-deps")
+			stdout, stderr, exitCode := runCLISeparate(args...)
+			if exitCode != 0 {
+				t.Fatalf("exit code %d, stderr: %s", exitCode, stderr)
+			}
+			if saved := yapi.take(); len(saved) != 1 || saved[0] != tc.want {
+				t.Errorf("saved %v, want [%s]\nstdout: %s", saved, tc.want, stdout)
+			}
+		})
+	}
+}
+
+// In a multi-module build, a selected file belongs to the topmost aggregator,
+// whose directory names the project, while a module directory exported on its
+// own names itself; --project-root names the project in both.
+func TestYapiExportNamesAModuleProjectLikeItsRoot(t *testing.T) {
+	yapi := &tokenYapi{tokens: map[string]bool{"parent-token": true, "module-token": true}}
+	server := httptest.NewServer(yapi)
+	defer server.Close()
+
+	dir := writeProject(t, map[string]string{
+		"shop-parent/pom.xml":                   shopParentPom,
+		"shop-parent/order-service/pom.xml":     testSourcesPom,
+		"shop-parent/order-service/" + pingFile: javaController("PingController", "orders", "String"),
+	})
+	parent := filepath.Join(dir, "shop-parent")
+	module := filepath.Join(parent, "order-service")
+	file := filepath.Join(module, filepath.FromSlash(pingFile))
+	useSettings(t, map[string]string{
+		"yapi.server":              server.URL,
+		"yapi.token.shop-parent":   "parent-token",
+		"yapi.token.order-service": "module-token",
+	})
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"a file of the module", []string{file}, "parent-token GET /orders"},
+		{"the module directory", []string{module}, "module-token GET /orders"},
+		{"a file of the module, with --project-root", []string{file, "--project-root", module}, "module-token GET /orders"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"export"}, tc.args...)

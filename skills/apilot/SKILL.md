@@ -176,7 +176,7 @@ The project name is automatically inferred from the source directory path using 
 - `/home/user/repos/api-service` → `api-service`
 - `./my-project` → `my-project`
 
-This project name is used as the key for per-project collection bindings and for per-project YApi tokens (`yapi.token.<project>`). The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. Use `--project-root` to control which directory supplies the name.
+This project name is used as the key for per-project collection bindings and for per-project YApi tokens (`yapi.token.<project>`), letter case included. The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. When files are selected, the source directory is the project root found for them, which in a multi-module build is the topmost aggregator rather than the module; a module directory exported on its own is named after itself. Use `--project-root` to control which directory supplies the name.
 
 ## Postman Export Modes
 
