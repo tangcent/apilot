@@ -534,6 +534,14 @@ apilot set yapi.token.billing-service <token of the billing service's YApi proje
 apilot export ./order-service --formatter yapi
 ```
 
+A project documented on another YApi server has its server set the same way,
+as `yapi.server.<project>`. `yapi.server` is the server of every project
+without one, and a server given with `--params` takes precedence over both:
+
+```bash
+apilot set yapi.server.billing-service https://yapi-b.example.com
+```
+
 Without a server or without a token it prints the interfaces in the JSON that
 YApi's data import accepts. When a server is set but the exported project has
 no token, a warning also names the setting that holds the project's token,
