@@ -1,3 +1,13 @@
+## [0.1.7] - 2026-12-07
+
+### Added
+- feat(yapi): save each project with its own token (#267)
+
+### Improved
+- docs(readme): no index to build for dependency types from maven-indexer-cli 1.3.0 (#265)
+
+---
+
 ## [0.1.6] - 2026-12-06
 
 ### Changed
