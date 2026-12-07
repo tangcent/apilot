@@ -146,6 +146,58 @@ func TestYapiExportUsesTheTokenOfTheProject(t *testing.T) {
 	}
 }
 
+// A YApi export is saved to the server set for the exported project, named like
+// its token setting; a project without its own server is saved to yapi.server,
+// and a server given with --params comes first.
+func TestYapiExportUsesTheServerOfTheProject(t *testing.T) {
+	defaultYapi := &tokenYapi{tokens: map[string]bool{"orders-token": true}}
+	defaultServer := httptest.NewServer(defaultYapi)
+	defer defaultServer.Close()
+	billingYapi := &tokenYapi{tokens: map[string]bool{"billing-token": true}}
+	billingServer := httptest.NewServer(billingYapi)
+	defer billingServer.Close()
+
+	orders := writeNamedProject(t, "orders-service", "orders")
+	billing := writeNamedProject(t, "billing-service", "billing")
+	useSettings(t, map[string]string{
+		"yapi.server":                 defaultServer.URL,
+		"yapi.server.billing-service": billingServer.URL,
+		"yapi.token.orders-service":   "orders-token",
+		"yapi.token.billing-service":  "billing-token",
+	})
+
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantDefault string
+		wantBilling string
+	}{
+		{"a project without its own server", []string{orders}, "orders-token GET /orders", ""},
+		{"a project with its own server", []string{billing}, "", "billing-token GET /billing"},
+		{"a file of it", []string{filepath.Join(billing, filepath.FromSlash(pingFile))}, "", "billing-token GET /billing"},
+		{"a server given with --params", []string{billing, "--params", `{"server":"` + defaultServer.URL + `","token":"orders-token"}`}, "orders-token GET /billing", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"export"}, tc.args...)
+			args = append(args, "--formatter", "yapi", "--no-deps")
+			stdout, stderr, exitCode := runCLISeparate(args...)
+			if exitCode != 0 {
+				t.Fatalf("exit code %d, stderr: %s", exitCode, stderr)
+			}
+			for _, s := range []struct {
+				name  string
+				yapi  *tokenYapi
+				saved string
+			}{{"the default server", defaultYapi, tc.wantDefault}, {"billing's server", billingYapi, tc.wantBilling}} {
+				saved := s.yapi.take()
+				if s.saved == "" && len(saved) != 0 || s.saved != "" && (len(saved) != 1 || saved[0] != s.saved) {
+					t.Errorf("%s saved %v, want [%s]\nstdout: %s", s.name, saved, s.saved, stdout)
+				}
+			}
+		})
+	}
+}
+
 // In a multi-module build, a selected file belongs to the topmost aggregator,
 // whose directory names the project, while a module directory exported on its
 // own names itself; --project-root names the project in both.

@@ -176,7 +176,7 @@ The project name is automatically inferred from the source directory path using 
 - `/home/user/repos/api-service` → `api-service`
 - `./my-project` → `my-project`
 
-This project name is used as the key for per-project collection bindings and for per-project YApi tokens (`yapi.token.<project>`), letter case included. The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. When files are selected, the source directory is the project root found for them, which in a multi-module build is the topmost aggregator rather than the module; a module directory exported on its own is named after itself. Use `--project-root` to control which directory supplies the name.
+This project name is used as the key for per-project collection bindings and for per-project YApi tokens and servers (`yapi.token.<project>`, `yapi.server.<project>`), letter case included. The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. When files are selected, the source directory is the project root found for them, which in a multi-module build is the topmost aggregator rather than the module; a module directory exported on its own is named after itself. Use `--project-root` to control which directory supplies the name.
 
 ## Postman Export Modes
 
@@ -357,7 +357,7 @@ apilot set yapi.token.order-service <token of the order service's YApi project>
 apilot export ./order-service --formatter yapi
 ```
 
-`yapi.token` is the token of every project that has none of its own; a `token` in `--params` overrides both. When stderr warns that there is no YApi token for this project, the export printed YApi import JSON instead of saving: ask the user for the token of the YApi project the endpoints go to, and save it with the `apilot set yapi.token.<project>` command the warning names.
+`yapi.token` is the token of every project that has none of its own; a `token` in `--params` overrides both. A project documented on another YApi server has its server saved the same way, `apilot set yapi.server.<project> <url>`, and needs its own `yapi.token.<project>`, since `yapi.token` is not sent to a project's own server; `yapi.server` is the server of every project without one, and a `server` in `--params` overrides both. When stderr warns that there is no YApi token for this project, the export printed YApi import JSON instead of saving: ask the user for the token of the YApi project the endpoints go to, and save it with the `apilot set yapi.token.<project>` command the warning names.
 
 ### Quick API reference with cURL
 
