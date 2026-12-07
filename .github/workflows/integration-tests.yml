@@ -7,6 +7,8 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# macOS samples run sequentially in one job. Requesting 13 macOS runners at
+# once leaves jobs unassigned until the run times out.
 jobs:
   check-skip:
     runs-on: ubuntu-latest
@@ -68,7 +70,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, windows-latest ]
         framework: [ go-echo, go-fiber, go-gin ]
       fail-fast: false
     steps:
@@ -101,7 +103,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, windows-latest ]
         framework: [ java-feign, java-jaxrs, java-springmvc ]
       fail-fast: false
     steps:
@@ -134,7 +136,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, windows-latest ]
         framework: [ node-express, node-fastify, node-nestjs ]
       fail-fast: false
     steps:
@@ -167,7 +169,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        os: [ ubuntu-latest, windows-latest ]
         framework: [ python-django, python-fastapi, python-flask ]
       fail-fast: false
     steps:
@@ -193,8 +195,43 @@ jobs:
           fi
           bash samples/${{ matrix.framework }}/test.sh
 
+  macos-tests:
+    needs: [ check-skip, build ]
+    if: ${{ github.event_name != 'pull_request' || needs.check-skip.outputs.should-skip != 'true' }}
+    name: "macOS / all samples"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download apilot binary
+        uses: actions/download-artifact@v4
+        with:
+          name: apilot-${{ runner.os }}-${{ runner.arch }}
+          path: .
+
+      - name: Make binary executable
+        run: chmod +x apilot
+
+      - name: Run all samples
+        shell: bash
+        run: |
+          sudo mv apilot /usr/local/bin/
+          frameworks="go-echo go-fiber go-gin java-feign java-jaxrs java-springmvc node-express node-fastify node-nestjs python-django python-fastapi python-flask"
+          failures=()
+          for framework in $frameworks; do
+            echo "===== $framework ====="
+            if ! bash "samples/$framework/test.sh"; then
+              failures+=("$framework")
+            fi
+          done
+          if [ ${#failures[@]} -gt 0 ]; then
+            echo "Failed samples: ${failures[*]}"
+            exit 1
+          fi
+          echo "All macOS samples passed"
+
   summary:
-    needs: [ check-skip, go-tests, java-tests, node-tests, python-tests ]
+    needs: [ check-skip, go-tests, java-tests, node-tests, python-tests, macos-tests ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -208,12 +245,14 @@ jobs:
           if [ "${{ needs.go-tests.result }}" != "success" ] || \
              [ "${{ needs.java-tests.result }}" != "success" ] || \
              [ "${{ needs.node-tests.result }}" != "success" ] || \
-             [ "${{ needs.python-tests.result }}" != "success" ]; then
+             [ "${{ needs.python-tests.result }}" != "success" ] || \
+             [ "${{ needs.macos-tests.result }}" != "success" ]; then
             echo "Some tests failed"
             echo "Go tests: ${{ needs.go-tests.result }}"
             echo "Java tests: ${{ needs.java-tests.result }}"
             echo "Node.js tests: ${{ needs.node-tests.result }}"
             echo "Python tests: ${{ needs.python-tests.result }}"
+            echo "macOS tests: ${{ needs.macos-tests.result }}"
             exit 1
           fi
           echo "All tests passed!"
