@@ -7,8 +7,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# macOS samples run sequentially in one job. Requesting 13 macOS runners at
-# once leaves jobs unassigned until the run times out.
+# macOS samples run sequentially on a dedicated Intel runner. The arm64 pool
+# is shared with the CI workflow; requesting 13 arm64 jobs here left some
+# unassigned until the run timed out.
 jobs:
   check-skip:
     runs-on: ubuntu-latest
@@ -196,21 +197,20 @@ jobs:
           bash samples/${{ matrix.framework }}/test.sh
 
   macos-tests:
-    needs: [ check-skip, build ]
+    needs: check-skip
     if: ${{ github.event_name != 'pull_request' || needs.check-skip.outputs.should-skip != 'true' }}
-    name: "macOS / all samples"
-    runs-on: macos-latest
+    name: "macOS (Intel) / all samples"
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download apilot binary
-        uses: actions/download-artifact@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          name: apilot-${{ runner.os }}-${{ runner.arch }}
-          path: .
+          go-version: "1.23"
 
-      - name: Make binary executable
-        run: chmod +x apilot
+      - name: Build apilot-cli
+        run: go build -o apilot ./apilot-cli
 
       - name: Run all samples
         shell: bash
