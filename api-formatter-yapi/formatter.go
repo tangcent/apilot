@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -23,23 +25,31 @@ import (
 type Params struct {
 	// Server is the YApi base URL; the yapi.server setting is the default.
 	Server string `json:"server"`
-	// Token is the YApi project token; the yapi.token setting is the default.
+	// Token is the YApi project token. Without it, the yapi.token.<project>
+	// setting of the exported project is the default, then the yapi.token
+	// setting.
 	Token string `json:"token"`
 	// Rules names extra EasyYapi rules files (paths or URLs), read after the
 	// .easy.api.config files found in the project.
 	Rules []string `json:"rules"`
 	// SourceDir is where the project's sources are; the engine fills it in.
 	SourceDir string `json:"sourceDir"`
+	// ProjectName is the name of the exported project, the name of its root
+	// directory; the engine fills it in.
+	ProjectName string `json:"projectName"`
 }
 
 // YapiFormatter exports endpoints to YApi.
 type YapiFormatter struct {
 	client *http.Client
+	// warnings receives what the export cannot do as asked, such as a server
+	// without a token to save to it.
+	warnings io.Writer
 }
 
 // New returns a YApi formatter.
 func New() formatter.Formatter {
-	return &YapiFormatter{client: &http.Client{Timeout: 30 * time.Second}}
+	return &YapiFormatter{client: &http.Client{Timeout: 30 * time.Second}, warnings: os.Stderr}
 }
 
 func (f *YapiFormatter) Name() string { return "yapi" }
@@ -54,6 +64,10 @@ func (f *YapiFormatter) RequiredSettings() []formatter.SettingDef {
 			Key:         "yapi.token",
 			Description: "YApi project token: the project the endpoints are saved to",
 		},
+		{
+			Key:         "yapi.token.<project>",
+			Description: "YApi project token for one project, named after its root directory; overrides yapi.token",
+		},
 	}
 }
 
@@ -63,7 +77,7 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 		return nil, err
 	}
 	server := strings.TrimRight(firstNonEmpty(p.Server, setting(opts, "yapi.server")), "/")
-	token := firstNonEmpty(p.Token, setting(opts, "yapi.token"))
+	token := firstNonEmpty(p.Token, projectSetting(opts, "yapi.token", p.ProjectName), setting(opts, "yapi.token"))
 
 	rules, err := LoadRules(p.SourceDir, p.Rules, HTTPFetcher(f.client))
 	if err != nil {
@@ -76,6 +90,11 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 	}
 
 	if server == "" || token == "" {
+		if server != "" && f.warnings != nil {
+			fmt.Fprintf(f.warnings, "warning: no YApi token for this project, so the endpoints are printed as YApi import JSON instead of saved to %s; "+
+				"copy the token of its YApi project (project settings, token) and run: apilot set %s <token>\n",
+				server, tokenKey(p.ProjectName))
+		}
 		return json.MarshalIndent(importDocument(interfaces), "", "  ")
 	}
 
@@ -128,4 +147,22 @@ func setting(opts formatter.FormatOptions, key string) string {
 		return ""
 	}
 	return opts.Settings.Get(key)
+}
+
+// projectSetting reads the setting key.<project>, the value of key for one
+// project; there is none for an export that names no project.
+func projectSetting(opts formatter.FormatOptions, key, project string) string {
+	if project == "" {
+		return ""
+	}
+	return setting(opts, key+"."+project)
+}
+
+// tokenKey is the setting that holds the token of the project: its own
+// yapi.token.<project>, or yapi.token when the export names no project.
+func tokenKey(project string) string {
+	if project == "" {
+		return "yapi.token"
+	}
+	return "yapi.token." + project
 }

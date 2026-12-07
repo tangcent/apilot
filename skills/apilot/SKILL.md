@@ -176,7 +176,7 @@ The project name is automatically inferred from the source directory path using 
 - `/home/user/repos/api-service` → `api-service`
 - `./my-project` → `my-project`
 
-This project name is used as the key for per-project collection bindings. The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. Use `--project-root` to control which directory supplies the name.
+This project name is used as the key for per-project collection bindings and for per-project YApi tokens (`yapi.token.<project>`). The CLI derives it from the source directory and injects it into the formatter params, so a `projectName` passed in `--params` is ignored. Use `--project-root` to control which directory supplies the name.
 
 ## Postman Export Modes
 
@@ -346,6 +346,18 @@ apilot export ./backend --formatter postman
 ```bash
 apilot export ./express-app --formatter postman --output api.postman_collection.json
 ```
+
+### Push APIs to YApi (one token per project)
+
+Each YApi project has its own token, in the project's settings in YApi. Save the server once, and the token of each project under the name of its root directory (see Project Name Inference):
+
+```bash
+apilot set yapi.server https://yapi.example.com
+apilot set yapi.token.order-service <token of the order service's YApi project>
+apilot export ./order-service --formatter yapi
+```
+
+`yapi.token` is the token of every project that has none of its own; a `token` in `--params` overrides both. When stderr warns that there is no YApi token for this project, the export printed YApi import JSON instead of saving: ask the user for the token of the YApi project the endpoints go to, and save it with the `apilot set yapi.token.<project>` command the warning names.
 
 ### Quick API reference with cURL
 

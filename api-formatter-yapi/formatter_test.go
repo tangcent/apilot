@@ -198,3 +198,96 @@ func TestFormatWithoutServerPrintsImportDocument(t *testing.T) {
 		t.Fatalf("an empty export is an empty document, got %q, %v", empty, err)
 	}
 }
+
+// The token is the one given with --params, else the yapi.token.<project>
+// setting of the exported project, else the yapi.token setting.
+func TestFormatUsesTheTokenOfTheProject(t *testing.T) {
+	settings := mapSettings{
+		"yapi.token":        "global-token",
+		"yapi.token.orders": "orders-token",
+	}
+	for _, tc := range []struct {
+		name   string
+		params string
+		want   string
+	}{
+		{"the project's own token", `{"projectName":"orders"}`, "orders-token"},
+		{"a project without one", `{"projectName":"billing"}`, "global-token"},
+		{"an export that names no project", `{}`, "global-token"},
+		{"a token given with --params", `{"projectName":"orders","token":"param-token"}`, "param-token"},
+		{"a project named like the start of another", `{"projectName":"order"}`, "global-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yapi := &fakeYapi{token: tc.want, categories: map[string]int64{}, existing: map[string]int64{}}
+			server := httptest.NewServer(yapi)
+			defer server.Close()
+			withServer := mapSettings{"yapi.server": server.URL}
+			for k, v := range settings {
+				withServer[k] = v
+			}
+
+			var warnings strings.Builder
+			f := &YapiFormatter{client: server.Client(), warnings: &warnings}
+			out, err := f.Format([]model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}},
+				formatter.FormatOptions{Params: json.RawMessage(tc.params), Settings: withServer})
+			if err != nil {
+				t.Fatalf("Format: %v", err)
+			}
+			var res Result
+			if err := json.Unmarshal(out, &res); err != nil || res.Created != 1 {
+				t.Fatalf("result = %s, %v", out, err)
+			}
+			if len(yapi.saved) != 1 || yapi.saved[0]["token"] != tc.want {
+				t.Errorf("saved %v, want it saved with %s", yapi.saved, tc.want)
+			}
+			if warnings.Len() != 0 {
+				t.Errorf("unexpected warning: %s", warnings.String())
+			}
+		})
+	}
+}
+
+// A server without a token for the exported project prints the import document
+// and says which setting to set; without a server, the document is what was
+// asked for and nothing is said.
+func TestFormatWithoutTokenSaysWhichSettingToSet(t *testing.T) {
+	ping := []model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}}
+	for _, tc := range []struct {
+		name     string
+		params   string
+		settings mapSettings
+		warning  []string
+	}{
+		{"a project", `{"projectName":"billing"}`, mapSettings{"yapi.server": "https://yapi.example.com", "yapi.token.orders": "orders-token"},
+			[]string{"https://yapi.example.com", "apilot set yapi.token.billing <token>"}},
+		{"no project", `{}`, mapSettings{"yapi.server": "https://yapi.example.com"},
+			[]string{"apilot set yapi.token <token>"}},
+		{"the server given with --params", `{"server":"https://yapi.example.com","projectName":"billing"}`, mapSettings{},
+			[]string{"apilot set yapi.token.billing <token>"}},
+		{"no server", `{"projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var warnings strings.Builder
+			f := &YapiFormatter{client: http.DefaultClient, warnings: &warnings}
+			out, err := f.Format(ping, formatter.FormatOptions{Params: json.RawMessage(tc.params), Settings: tc.settings})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc []map[string]any
+			if err := json.Unmarshal(out, &doc); err != nil || len(doc) != 1 {
+				t.Fatalf("not an import document: %v\n%s", err, out)
+			}
+			if tc.warning == nil {
+				if warnings.Len() != 0 {
+					t.Errorf("unexpected warning: %s", warnings.String())
+				}
+				return
+			}
+			for _, want := range tc.warning {
+				if !strings.Contains(warnings.String(), want) {
+					t.Errorf("warning %q lacks %q", warnings.String(), want)
+				}
+			}
+		})
+	}
+}

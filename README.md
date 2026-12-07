@@ -499,8 +499,24 @@ apilot export ./backend --formatter yapi
 apilot export ./backend --formatter yapi --params '{"server":"https://yapi.example.com","token":"<project token>"}'
 ```
 
+Each YApi project has a token of its own, shown in the project's settings in
+YApi. To export several projects, set the token of each one as
+`yapi.token.<project>`, where `<project>` is the name of the project's root
+directory: the directory that is exported, or the root of the selected files
+(found by walking up, or given with `--project-root`). A project's own token
+takes precedence over `yapi.token`, and a token given with `--params` over
+both:
+
+```bash
+apilot set yapi.token.order-service <token of the order service's YApi project>
+apilot set yapi.token.billing-service <token of the billing service's YApi project>
+apilot export ./order-service/src/main/java/com/example/OrderController.java --formatter yapi
+```
+
 Without a server and a token it prints the interfaces in the JSON that YApi's
-data import accepts.
+data import accepts. When a server is set but the exported project has no
+token, it prints that JSON too, and a warning names the setting that holds the
+project's token.
 
 An interface is matched by path and method, so a second export updates the
 first. Interfaces are grouped in categories named after the first line of the
