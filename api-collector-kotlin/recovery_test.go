@@ -44,6 +44,9 @@ func TestSyntaxErrorInControllerStillFails(t *testing.T) {
 		{"testdata/syntax-controller", "BrokenController.kt:6"},
 		// A fully qualified @RestController is a controller too.
 		{"testdata/syntax-controller-qualified", "BrokenController.kt:5"},
+		// An annotation class annotated as a controller is not one, but the
+		// controller declared next to it is.
+		{"testdata/syntax-controller-annotation-class", "BrokenController.kt:10"},
 		// Without its trailing comma the controller still holds a declaration
 		// the grammar rejects; the error names that line, not the comma's.
 		{"testdata/syntax-controller-trailing-comma", "BrokenController.kt:12"},
@@ -71,6 +74,21 @@ func TestSyntaxErrorMentioningAControllerIsNotOne(t *testing.T) {
 	_, c := collectDir(t, "testdata/syntax-string-mention")
 	if !strings.Contains(strings.Join(c.Warnings(), "\n"), "Marker is skipped") {
 		t.Fatalf("warnings = %v", c.Warnings())
+	}
+}
+
+// An annotation class annotated as a controller composes annotations, and
+// declares no endpoint. When the grammar rejects it (here for its "= []"
+// default), it is skipped with a warning like any other declaration, rather than
+// failing the run as a controller would.
+func TestSyntaxErrorInAnAnnotationClassAnnotatedAsAController(t *testing.T) {
+	endpoints, c := collectDir(t, "testdata/syntax-annotation-controller")
+	if len(endpoints) != 1 || endpoints[0].Path != "/orders" {
+		t.Fatalf("endpoints = %v, want the one of OrderController", endpointNames(endpoints))
+	}
+	warnings := strings.Join(c.Warnings(), "\n")
+	if !strings.Contains(warnings, "InternalController.kt:") || !strings.Contains(warnings, "InternalController is skipped") {
+		t.Fatalf("expected the annotation class to be named as skipped, got:\n%s", warnings)
 	}
 }
 

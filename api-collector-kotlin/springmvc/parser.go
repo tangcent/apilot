@@ -180,7 +180,12 @@ func isMethodOverridden(methodName string, class *ktparser.Class) bool {
 
 // isController decides with the same predicate the parser's recovery uses, so
 // a file the recovery treats as a controller is one this parser reads as one.
+// An annotation class annotated as a controller composes annotations; it has no
+// functions and declares no endpoint.
 func isController(class *ktparser.Class) bool {
+	if class.IsAnnotation {
+		return false
+	}
 	for _, ann := range class.Annotations {
 		if ktparser.IsControllerAnnotation(ann.Name) {
 			return true

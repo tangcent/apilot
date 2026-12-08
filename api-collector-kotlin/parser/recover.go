@@ -82,7 +82,8 @@ func IsControllerAnnotation(name string) bool {
 // wherever it is referenced.
 //
 // A file that declares a controller still fails the run: skipping part of it
-// could drop endpoints silently.
+// could drop endpoints silently. An annotation class annotated as a controller
+// declares no endpoint, and does not make its file one.
 func (p *Parser) parseDamaged(path string, source []byte, firstErrorLine uint) (*ParseResult, error) {
 	// kept has the arguments of the annotations nothing reads, and the trailing
 	// commas of type lists, blanked out; blanked has the arguments of the
@@ -186,7 +187,7 @@ type optionalArgument struct {
 // inside one of those is not there to list.
 func optionalArguments(blanked []byte) []optionalArgument {
 	var out []optionalArgument
-	forEachAnnotation(blanked, func(name string, args int) {
+	forEachAnnotation(blanked, func(name string, args, _ int) {
 		if args < 0 || !argumentsOptional[name] {
 			return
 		}
@@ -512,7 +513,7 @@ func blankOptionalAnnotationArguments(source []byte) []byte {
 
 func blankAnnotationArguments(source []byte, blank func(name string) bool) []byte {
 	out := append([]byte(nil), source...)
-	forEachAnnotation(source, func(name string, args int) {
+	forEachAnnotation(source, func(name string, args, _ int) {
 		if args < 0 || !blank(name) {
 			return
 		}
@@ -528,15 +529,62 @@ func blankAnnotationArguments(source []byte, blank func(name string) bool) []byt
 }
 
 // declaresController reports whether a file annotates anything as a
-// controller, by the same simple names the parser records.
+// controller, by the same simple names the parser records. An annotation class
+// annotated as one, to compose the annotation with others, is not a controller:
+// it has no functions, so it declares no endpoint, and the Spring MVC parser
+// does not read it as one either.
 func declaresController(source []byte) bool {
 	found := false
-	forEachAnnotation(source, func(name string, _ int) {
-		if IsControllerAnnotation(name) {
+	forEachAnnotation(source, func(name string, _, end int) {
+		if IsControllerAnnotation(name) && !annotatesAnnotationClass(source, end) {
 			found = true
 		}
 	})
 	return found
+}
+
+// annotatesAnnotationClass reports whether the declaration that the annotation
+// ending at i is written on is an annotation class: only annotations and
+// modifiers, the modifier annotation among them, come between it and the
+// keyword class. Anything else, a declaration of another kind or text that is
+// not a declaration at all, is not one.
+func annotatesAnnotationClass(source []byte, i int) bool {
+	annotation := false
+	for {
+		i = nextCode(source, i)
+		switch {
+		case i >= len(source):
+			return false
+		case source[i] == '@':
+			name, end := annotationName(source, i+1)
+			if name == "" {
+				return false
+			}
+			if end < len(source) && source[end] == '(' {
+				closing := matchParen(source, end)
+				if closing < 0 {
+					return false
+				}
+				end = closing + 1
+			}
+			i = end
+		case isIdentStart(source[i]):
+			end := scanIdentifier(source, i)
+			switch string(source[i:end]) {
+			case "class":
+				return annotation
+			case "annotation":
+				annotation = true
+			case "public", "internal", "protected", "private", "expect", "actual":
+				// The other modifiers an annotation class may have.
+			default:
+				return false
+			}
+			i = end
+		default:
+			return false
+		}
+	}
 }
 
 // blankTypeListTrailingCommas replaces, with a space, every comma in code whose
@@ -564,9 +612,10 @@ func blankTypeListTrailingCommas(source []byte) []byte {
 
 // forEachAnnotation calls visit for every annotation in code: with its simple
 // name (use-site target and package qualifier dropped, as the parser records
-// it) and the index of its "(" when an argument list follows, or -1. "@" signs
-// inside comments, strings and character literals are not annotations.
-func forEachAnnotation(source []byte, visit func(name string, args int)) {
+// it), the index of its "(" when an argument list follows, or -1, and the index
+// just past the annotation, its argument list included. "@" signs inside
+// comments, strings and character literals are not annotations.
+func forEachAnnotation(source []byte, visit func(name string, args, end int)) {
 	n := len(source)
 	for i := 0; i < n; {
 		if end, ok := skipNonCode(source, i); ok {
@@ -582,24 +631,24 @@ func forEachAnnotation(source []byte, visit func(name string, args int)) {
 			i++
 			continue
 		}
-		args := -1
+		args, closing := -1, -1
 		if end < n && source[end] == '(' {
 			args = end
+			closing = matchParen(source, args)
 		}
-		visit(name, args)
-		if args >= 0 {
-			if closing := matchParen(source, args); closing > 0 {
-				// Annotations nested in the arguments are visited too.
-				forEachAnnotation(source[args+1:closing], func(inner string, innerArgs int) {
-					if innerArgs >= 0 {
-						innerArgs += args + 1
-					}
-					visit(inner, innerArgs)
-				})
-				i = closing + 1
-				continue
-			}
+		if closing > 0 {
+			visit(name, args, closing+1)
+			// Annotations nested in the arguments are visited too.
+			forEachAnnotation(source[args+1:closing], func(inner string, innerArgs, innerEnd int) {
+				if innerArgs >= 0 {
+					innerArgs += args + 1
+				}
+				visit(inner, innerArgs, innerEnd+args+1)
+			})
+			i = closing + 1
+			continue
 		}
+		visit(name, args, end)
 		i = end
 	}
 }
