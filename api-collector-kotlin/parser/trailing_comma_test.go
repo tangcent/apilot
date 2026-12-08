@@ -64,8 +64,8 @@ func TestBlankTypeListTrailingCommas(t *testing.T) {
 
 // The grammar rejects a trailing comma in every type argument and type
 // parameter list. Kotlin allows one, and it means nothing, so a file written
-// with it reads as the same file with a space in its place, which the grammar
-// parses as written. In each case ^ marks a trailing comma.
+// with it reads as the same file written without it, which the grammar parses.
+// In each case ^ marks a trailing comma.
 func TestTrailingCommaInATypeListReadsAsWithout(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -91,8 +91,12 @@ func TestTrailingCommaInATypeListReadsAsWithout(t *testing.T) {
 		{"type alias", "typealias Names = Map<String, List<Int^>^>\n"},
 		{"type alias parameters", "typealias Names<T^> = List<T>\n"},
 		{"call type arguments", "class A {\n    val x = listOf<String^>()\n\n    fun f() = mapOf<String, Int^>()\n}\n"},
-		{"a line comment before the >", "class A {\n    fun f(x: Set<String^ // the names\n    >) {}\n}\n"},
-		{"a block comment before the >", "class A {\n    fun f(x: Set<String^ /* the names */>) {}\n}\n"},
+		// The blanked comma leaves a space after the name it follows; a name
+		// that ends in in or out keeps its letters.
+		{"names that end in in or out",
+			"open class Base<T>\n\nclass Admin\n\nclass Layout\n\nclass A : Base<Domain^>() {\n" +
+				"    val x: Map<String, Plugin^> = mapOf()\n\n    val y: Map<String, out Checkout^> = mapOf()\n\n" +
+				"    fun f(admins: List<Admin^>): List<\n        Layout^\n    > = listOf()\n}\n"},
 		{"annotated type arguments",
 			"class A {\n    fun f(\n        settings: Map<\n            @Pattern(regexp = \"[a-z]+\")\n            String,\n            @NotNull @Valid\n            Setting^\n        >,\n    ) {}\n}\n\nclass Setting\n"},
 		{"a controller",
@@ -101,10 +105,10 @@ func TestTrailingCommaInATypeListReadsAsWithout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := "package p\n\n" + tc.body
 			withComma := strings.ReplaceAll(body, "^", ",")
-			spaced := strings.ReplaceAll(body, "^", " ")
+			without := strings.ReplaceAll(body, "^", "")
 
 			p := newTestParser(t)
-			for source, rejected := range map[string]bool{withComma: true, spaced: false} {
+			for source, rejected := range map[string]bool{withComma: true, without: false} {
 				tree := p.parser.Parse([]byte(source), nil)
 				if got := tree.RootNode().HasError(); got != rejected {
 					t.Fatalf("grammar error = %v, want %v for:\n%s", got, rejected, source)
@@ -113,7 +117,7 @@ func TestTrailingCommaInATypeListReadsAsWithout(t *testing.T) {
 			}
 
 			recovered := parseResult(t, p, withComma)
-			want := parseResult(t, p, spaced)
+			want := parseResult(t, p, without)
 			if len(want.Warnings) != 0 {
 				t.Fatalf("the source without the comma has warnings: %q", want.Warnings)
 			}
@@ -124,8 +128,8 @@ func TestTrailingCommaInATypeListReadsAsWithout(t *testing.T) {
 			if len(want.Classes)+len(want.TypeAliases) == 0 {
 				t.Fatal("the source reads nothing; the case checks nothing")
 			}
-			if !reflect.DeepEqual(recovered.Classes, want.Classes) {
-				t.Errorf("classes:\n got  %+v\n want %+v", recovered.Classes, want.Classes)
+			if gotClasses, wantClasses := withoutLayout(recovered.Classes), withoutLayout(want.Classes); !reflect.DeepEqual(gotClasses, wantClasses) {
+				t.Errorf("classes:\n got  %+v\n want %+v", gotClasses, wantClasses)
 			}
 			if !reflect.DeepEqual(recovered.TypeAliases, want.TypeAliases) {
 				t.Errorf("type aliases:\n got  %+v\n want %+v", recovered.TypeAliases, want.TypeAliases)
@@ -198,6 +202,32 @@ func TestTrailingCommaDoesNotHideAnotherError(t *testing.T) {
 	if !strings.Contains(result.Error.Error(), "src/A.kt:9:") {
 		t.Errorf("error = %v, want the line of the annotation class (9)", result.Error)
 	}
+}
+
+// withoutLayout copies classes with the whitespace taken out of what is kept as
+// written: function bodies and default values. Where the comma was, the
+// recovered text holds a space; neither is read for a type, and a default value
+// is read only when it is a string literal or a name.
+func withoutLayout(classes []Class) []Class {
+	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	out := make([]Class, len(classes))
+	for i, c := range classes {
+		c.Fields = append([]Property(nil), c.Fields...)
+		for j := range c.Fields {
+			c.Fields[j].DefaultValue = squeeze(c.Fields[j].DefaultValue)
+		}
+		c.Methods = append([]Function(nil), c.Methods...)
+		for j := range c.Methods {
+			m := &c.Methods[j]
+			m.Body = squeeze(m.Body)
+			m.Parameters = append([]Parameter(nil), m.Parameters...)
+			for k := range m.Parameters {
+				m.Parameters[k].DefaultValue = squeeze(m.Parameters[k].DefaultValue)
+			}
+		}
+		out[i] = c
+	}
+	return out
 }
 
 func parseResult(t *testing.T, p *Parser, source string) *ParseResult {

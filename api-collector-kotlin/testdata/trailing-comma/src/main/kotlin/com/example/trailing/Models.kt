@@ -50,6 +50,18 @@ class Wrapper<
     val value: T,
 )
 
+/** Where a tag comes from. */
+class TagOrigin(
+    /** The source of the tag. */
+    val source: String,
+)
+
+/** How tags are laid out. */
+class TagLayout(
+    /** The number of columns. */
+    val columns: Int,
+)
+
 /** Tags grouped by name. */
 typealias TagsByName = Map<String, List<Tag,>,>
 

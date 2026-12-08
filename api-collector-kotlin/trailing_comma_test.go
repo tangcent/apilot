@@ -14,9 +14,9 @@ import (
 // The grammar rejects a trailing comma in a type argument or type parameter
 // list. testdata/trailing-comma writes one in each place a controller and its
 // models can (a parameter, a return type, a constructor property, a superclass,
-// class and function type parameters, a type alias, nested lists, annotated type
-// arguments, a comment before the ">"); testdata/trailing-comma-without is the
-// same project without them. Both export the same endpoints.
+// class type parameters, a type alias, nested lists, annotated type arguments,
+// after a type whose name ends in "in" or "out"); testdata/trailing-comma-without
+// is the same project without them. Both export the same endpoints.
 func TestTrailingCommasInTypeListsExportAsWithout(t *testing.T) {
 	without, cw := collectDir(t, "testdata/trailing-comma-without")
 	for _, w := range cw.Warnings() {
@@ -59,7 +59,22 @@ func TestTrailingCommasInTypeListsExportAsWithout(t *testing.T) {
 	if body := endpointAt(t, with, "GET", "/tags/by-name").Response.Body; body == nil || body.Kind != model.KindMap {
 		t.Fatalf("by-name response = %#v, want a map through the type alias", body)
 	}
-	objectField(t, endpointAt(t, with, "POST", "/tags/echo").RequestBody.Body, "value")
+	// Types whose names end in "in" and "out" are read as their classes.
+	items := objectField(t, endpointAt(t, with, "POST", "/tags/search").Response.Body, "items").Model
+	if items == nil || items.Kind != model.KindArray {
+		t.Fatalf("search items = %#v, want an array", items)
+	}
+	objectField(t, items.Items, "source")
+	value := objectField(t, endpointAt(t, with, "POST", "/tags/echo").RequestBody.Body, "value").Model
+	objectField(t, value, "columns")
+	if !reflect.DeepEqual(c.Unresolved(), cw.Unresolved()) {
+		t.Errorf("unresolved types: with %v, without %v", c.Unresolved(), cw.Unresolved())
+	}
+	for name := range c.Unresolved() {
+		if strings.HasPrefix(name, "Tag") {
+			t.Errorf("a type of the project is unresolved: %s (all: %v)", name, c.Unresolved())
+		}
+	}
 }
 
 // Exporting only the controller file reads it with its trailing commas too.

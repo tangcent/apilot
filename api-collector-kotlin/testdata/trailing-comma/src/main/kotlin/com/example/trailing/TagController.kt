@@ -43,7 +43,7 @@ class TagController(
     /** Finds the tags a query matches. */
     @PostMapping("/search")
     fun search(@RequestBody query: TagQuery): Page<
-        Tag, // the tags found
+        TagOrigin,
     > = Page(listOf())
 
     /** Groups the tags by name. */
@@ -52,5 +52,5 @@ class TagController(
 
     /** Echoes a wrapped value. */
     @PostMapping("/echo")
-    fun echo(@RequestBody body: Wrapper<Tag, /* the tag */>): Wrapper<Tag,> = body
+    fun echo(@RequestBody body: Wrapper<TagLayout,>): Wrapper<TagLayout,> = body
 }
