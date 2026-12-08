@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
 // folds reports whether the grammar folds a top-level declaration of src into
@@ -27,7 +29,7 @@ func folds(t *testing.T, p *Parser, src string) bool {
 }
 
 // extractAsParsed reads src from the tree the grammar gives it as it is,
-// without the line break ParseSource appends.
+// calling extractFile directly instead of going through ParseSource.
 func extractAsParsed(t *testing.T, p *Parser, src string) *ParseResult {
 	t.Helper()
 	tree := p.parser.Parse([]byte(src), nil)
@@ -63,6 +65,8 @@ var foldedCases = []struct{ name, src string }{
 	{"companion object", "@RestController\n@RequestMapping(\"/demo\")\nclass DemoController {\n" +
 		"    @GetMapping(PATH)\n    fun hello(): String = \"hello\"\n\n" +
 		"    companion object {\n        const val PATH = \"/hello\"\n    }\n}"},
+	{"a name in backticks", "@RestController\n@RequestMapping(\"/demo\")\nclass `Demo Controller` {\n" +
+		"    @GetMapping(\"/hello\")\n    fun hello(): String = \"hello\"\n}"},
 }
 
 func TestFoldedDeclarationReadsAsWritten(t *testing.T) {
@@ -327,6 +331,106 @@ func TestDamagedFoldInARejectedFile(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(result.Warnings, "\n"), "src/A.kt:5: Model is skipped because the Kotlin grammar could not parse it") {
 		t.Fatalf("warnings = %q, want Model named as skipped", result.Warnings)
+	}
+}
+
+// A construct the parser does not support fails a folded declaration as it
+// fails the declaration unfolded: the error of reading the declaration on its
+// own is the file's.
+func TestFoldedDeclarationWithAnUnsupportedConstruct(t *testing.T) {
+	p := newTestParser(t)
+	const property = "@property:JsonProperty"
+	for _, tc := range []struct {
+		name, src string
+		reference string // the same declaration, not folded; empty when no line break unfolds it
+		prop      string
+	}{
+		{"at the end of the file", foldHeader + strings.Replace(foldedCases[1].src, "@JsonProperty(\"v\")", property+"(\"v\")", 1), "\n", "value"},
+		{"followed by other declarations", strings.Replace(komgaLike, "  private val fs = FileSystems.getDefault()\n", "  "+property+"(\"x\")\n  val fs: String = \"\"\n", 1), "", "fs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.src, property) {
+				t.Fatal("the construct is not in the case")
+			}
+			if !folds(t, p, tc.src) {
+				t.Fatalf("the grammar does not fold the case:\n%s", tc.src)
+			}
+			got, err := p.ParseSource("src/A.kt", []byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Error == nil || !strings.Contains(got.Error.Error(), `unsupported Kotlin construct "`+property+`"`) ||
+				!strings.Contains(got.Error.Error(), "property "+tc.prop+" ") {
+				t.Fatalf("error = %v, want the unsupported %s of property %s", got.Error, property, tc.prop)
+			}
+			if tc.reference == "" {
+				return
+			}
+			unfolded := tc.src + tc.reference
+			if folds(t, p, unfolded) {
+				t.Fatal("the reference is folded too")
+			}
+			want, err := p.ParseSource("src/A.kt", []byte(unfolded))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want.Error == nil || got.Error.Error() != want.Error.Error() {
+				t.Errorf("error = %v, want %v as unfolded", got.Error, want.Error)
+			}
+		})
+	}
+}
+
+func TestDanglingAnnotations(t *testing.T) {
+	p := newTestParser(t)
+	const dangling = "package p\n\ninternal annotation class NoInfer\n\n" +
+		"/** Exact. */\n@Target(AnnotationTarget.TYPE)\n@Retention(AnnotationRetention.BINARY)\n"
+	for _, tc := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"annotations of no declaration at the end", dangling, true},
+		{"comments after them", dangling + "// the end\n/* and more */\n", true},
+		{"a declaration at the end", "package p\n\n@Target(AnnotationTarget.TYPE)\nclass A\n// the end\n", false},
+		{"an annotation class at the end", "package p\n\n@Target(AnnotationTarget.TYPE)\nannotation class A\n", false},
+		{"nothing but comments", "// a\n/* b */\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := p.parser.Parse([]byte(tc.src), nil)
+			defer tree.Close()
+			if tree.RootNode().HasError() {
+				t.Fatalf("the grammar reports an error in:\n%s", tc.src)
+			}
+			if got := danglingAnnotations(tree.RootNode(), []byte(tc.src)); got != tc.want {
+				t.Errorf("danglingAnnotations = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// stillFolded keeps readFoldedDeclaration from reading a declaration whose text,
+// annotations blanked, the grammar folds again: reading it would read the fold
+// once more, without end.
+func TestStillFolded(t *testing.T) {
+	p := newTestParser(t)
+	src := foldHeader + foldedCases[0].src
+	tree := p.parser.Parse([]byte(src), nil)
+	defer tree.Close()
+	var decl *tree_sitter.Node
+	for i := uint(0); i < tree.RootNode().ChildCount() && decl == nil; i++ {
+		decl = foldedDeclaration(tree.RootNode().Child(i), []byte(src))
+	}
+	if decl == nil {
+		t.Fatal("the grammar does not fold the case; it checks nothing")
+	}
+	if !stillFolded(tree.RootNode(), []byte(src), decl) {
+		t.Error("stillFolded = false for the fold itself")
+	}
+	unfolded := src + "\n"
+	other := p.parser.Parse([]byte(unfolded), nil)
+	defer other.Close()
+	if stillFolded(other.RootNode(), []byte(unfolded), decl) {
+		t.Error("stillFolded = true for the same declaration not folded")
 	}
 }
 
