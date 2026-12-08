@@ -427,6 +427,33 @@ func TestExtractControllers(t *testing.T) {
 	}
 }
 
+// An annotation class annotated as a controller composes annotations; it is not
+// a controller, as the parser's recovery does not count it as one.
+func TestAnnotationClassIsNotAController(t *testing.T) {
+	classes := []ktparser.Class{
+		{
+			Name:         "InternalController",
+			Package:      "com.example",
+			IsAnnotation: true,
+			Annotations:  []ktparser.Annotation{testAnnotation("RestController", nil), testAnnotation("RequestMapping", nil)},
+		},
+		{
+			Name:        "OrderController",
+			Package:     "com.example",
+			Annotations: []ktparser.Annotation{testAnnotation("RestController", nil)},
+			Methods: []ktparser.Function{
+				testFunction("list", testAnnotation("GetMapping", map[string]string{"value": "/orders"})),
+			},
+		},
+	}
+
+	p := NewParser(resolver.New(classes))
+	controllers := p.ExtractControllers([]ktparser.ParseResult{{Classes: classes}})
+	if len(controllers) != 1 || controllers[0].Name != "OrderController" {
+		t.Fatalf("controllers = %#v, want OrderController only", controllers)
+	}
+}
+
 func TestInheritedEndpoints(t *testing.T) {
 	base := ktparser.Class{
 		Name:        "BaseController",

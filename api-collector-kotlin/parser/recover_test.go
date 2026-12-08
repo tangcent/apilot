@@ -3,6 +3,7 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -70,10 +71,70 @@ func TestDeclaresController(t *testing.T) {
 		{`val s = """@RestController"""`, false},
 		{"// @RestController\nclass A", false},
 		{"/* @Controller */ class A", false},
+		// An annotation class annotated as a controller composes annotations;
+		// it declares no endpoint.
+		{"@RestController annotation class A", false},
+		{"@Controller annotation class A", false},
+		{"@RestController\n@RequestMapping\nannotation class A(val value: Array<String> = [])", false},
+		{"@RestController\n@CrossOrigin(origins = [\"*\"])\n@ConditionalOnProperty(\n  value = [\"a\"],\n  havingValue = \"true\",\n)\nannotation class A", false},
+		{"@RestController\n/** Doc. */\n// note\n@Retention(AnnotationRetention.RUNTIME)\nannotation class A", false},
+		{"@RestController public annotation class A", false},
+		{"@RestController internal annotation\nclass A", false},
+		{"@RestController annotation private class A", false},
+		{"@RestController @get:JvmName(\"x\") annotation class A", false},
+		{"@org.springframework.web.bind.annotation.RestController annotation class A", false},
+		// Any other declaration annotated as a controller is one, as before.
+		{"@RestController open class A", true},
+		{"@RestController data class A(val x: Int)", true},
+		{"@RestController enum class A { X }", true},
+		{"@RestController object A", true},
+		{"@RestController interface A", true},
+		{"@RestController abstract class A", true},
+		{"@RestController fun f() = 1", true},
+		{"@RestController\nclass annotation", true},
+		{"@RestController annotation class A\n\n@RestController class B", true},
+		{"@RestController class B\n\n@RestController annotation class A", true},
+		{"annotation class A {\n    @RestController class Inner\n}", true},
+		// Text that cannot be read as a declaration is taken as a controller.
+		{"@RestController", true},
+		{"@RestController annotation", true},
+		{"@RestController @Mark(annotation class A", true},
+		{"@Wrap(@RestController) annotation class A", true},
+		// Nor is an annotation the scan does not read, such as a list, though
+		// what follows it is an annotation class: the run fails rather than
+		// drop endpoints.
+		{"@RestController @[Retention(AnnotationRetention.RUNTIME)] annotation class A", true},
+		{"@RestController @field:[Mark] annotation class A", true},
 	} {
 		if got := declaresController([]byte(tc.in)); got != tc.want {
 			t.Errorf("declaresController(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestForEachAnnotationGivesPositionsInTheWholeSource(t *testing.T) {
+	// Annotations nested in arguments are visited with the positions of their
+	// argument list and of their end in the source the scan was given, not in
+	// the arguments they are nested in.
+	src := `@A(x = @B(1), y = [@C]) val v = @D("d") f(@E)`
+	type visit struct{ name, args, upTo string }
+	var got []visit
+	forEachAnnotation([]byte(src), func(name string, args, end int) {
+		v := visit{name: name, upTo: src[:end]}
+		if args >= 0 {
+			v.args = src[args:end]
+		}
+		got = append(got, v)
+	})
+	want := []visit{
+		{"A", `(x = @B(1), y = [@C])`, `@A(x = @B(1), y = [@C])`},
+		{"B", `(1)`, `@A(x = @B(1)`},
+		{"C", ``, `@A(x = @B(1), y = [@C`},
+		{"D", `("d")`, `@A(x = @B(1), y = [@C]) val v = @D("d")`},
+		{"E", ``, `@A(x = @B(1), y = [@C]) val v = @D("d") f(@E`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got  %q\n want %q", got, want)
 	}
 }
 

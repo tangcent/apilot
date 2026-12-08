@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -245,11 +246,16 @@ func cleanTypeText(raw string) string {
 	raw = strings.ReplaceAll(raw, "\r", " ")
 	raw = strings.ReplaceAll(raw, "\n", " ")
 	raw = strings.ReplaceAll(raw, "?", "")
-	raw = strings.ReplaceAll(raw, "out ", "")
-	raw = strings.ReplaceAll(raw, "in ", "")
+	raw = varianceModifier.ReplaceAllString(raw, "$1")
 	raw = strings.Join(strings.Fields(raw), "")
 	return strings.TrimSpace(raw)
 }
+
+// varianceModifier matches the variance of a type projection, "in" or "out" as
+// a word of its own followed by whitespace, with the character before it. A
+// name that ends in either, Admin or Layout, is followed by whitespace when the
+// type argument list is written over several lines, and keeps its letters.
+var varianceModifier = regexp.MustCompile("(^|[^\\p{L}\\p{N}_`])(?:in|out)\\s+")
 
 // extractTypeNode returns the cleaned spelling of a type node.
 func extractTypeNode(node *tree_sitter.Node, source []byte) string {
