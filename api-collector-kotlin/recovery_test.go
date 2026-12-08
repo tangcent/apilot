@@ -44,6 +44,9 @@ func TestSyntaxErrorInControllerStillFails(t *testing.T) {
 		{"testdata/syntax-controller", "BrokenController.kt:6"},
 		// A fully qualified @RestController is a controller too.
 		{"testdata/syntax-controller-qualified", "BrokenController.kt:5"},
+		// Without its trailing comma the controller still holds a declaration
+		// the grammar rejects; the error names that line, not the comma's.
+		{"testdata/syntax-controller-trailing-comma", "BrokenController.kt:12"},
 	} {
 		t.Run(tc.dir, func(t *testing.T) {
 			c := New().(*KotlinCollector)

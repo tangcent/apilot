@@ -57,12 +57,13 @@ func IsControllerAnnotation(name string) bool {
 // parseDamaged reads a file the Kotlin grammar reported a syntax error for.
 //
 // The grammar rejects some valid Kotlin: an annotation class whose array
-// parameter defaults to [], a stray ";" after the last enum entry, and some
+// parameter defaults to [], a stray ";" after the last enum entry, a trailing
+// comma in a type argument or type parameter list (Map<K, V,>), and some
 // annotation argument lists that follow a property initialised to null. Most of
 // these sit in the arguments of annotations whose arguments the export never
 // reads, such as a validation message or range. Those argument lists are
-// blanked out (positions and line numbers are kept) and the file is parsed
-// again.
+// blanked out, and so are the trailing commas of type lists, which mean nothing
+// (positions and line numbers are kept), and the file is parsed again.
 //
 // A few annotations, argumentsOptional, are read but are worth less than the
 // declaration they sit in. The file is read with their arguments in place when
@@ -83,9 +84,11 @@ func IsControllerAnnotation(name string) bool {
 // A file that declares a controller still fails the run: skipping part of it
 // could drop endpoints silently.
 func (p *Parser) parseDamaged(path string, source []byte, firstErrorLine uint) (*ParseResult, error) {
-	// kept has the arguments of the annotations nothing reads blanked out;
-	// blanked has those of the optional annotations blanked out as well.
-	kept := blankUnreadAnnotationArguments(source)
+	// kept has the arguments of the annotations nothing reads, and the trailing
+	// commas of type lists, blanked out; blanked has the arguments of the
+	// optional annotations blanked out as well.
+	unread := blankUnreadAnnotationArguments(source)
+	kept := blankTypeListTrailingCommas(unread)
 	optional := optionalArguments(kept)
 	blanked := kept
 	if len(optional) > 0 {
@@ -116,9 +119,13 @@ func (p *Parser) parseDamaged(path string, source []byte, firstErrorLine uint) (
 		useKept = false
 	}
 	if useKept || !root.HasError() {
+		ignored := "the arguments of annotations the export does not use (such as validation messages)"
+		if !bytes.Equal(kept, unread) {
+			ignored += " and the trailing commas of type lists"
+		}
 		result.Warnings = append(result.Warnings, fmt.Sprintf(
-			"%s:%d: the Kotlin grammar could not parse this file as written; it was read with the arguments of "+
-				"annotations the export does not use (such as validation messages) ignored", path, firstErrorLine))
+			"%s:%d: the Kotlin grammar could not parse this file as written; it was read with %s ignored",
+			path, firstErrorLine, ignored))
 		if useKept {
 			extractFile(keptRoot, kept, path, result, false)
 		} else {
@@ -530,6 +537,29 @@ func declaresController(source []byte) bool {
 		}
 	})
 	return found
+}
+
+// blankTypeListTrailingCommas replaces, with a space, every comma in code whose
+// next code is a ">": the trailing comma of a type argument or type parameter
+// list, which Kotlin allows and the grammar rejects. It means nothing,
+// so the text reads the same without it. No other comma is followed by ">" in
+// valid Kotlin: a value argument, a when condition or a lambda parameter cannot
+// start with one, and "->" starts with "-".
+func blankTypeListTrailingCommas(source []byte) []byte {
+	out := append([]byte(nil), source...)
+	for i := 0; i < len(source); {
+		if end, ok := skipNonCode(source, i); ok {
+			i = end
+			continue
+		}
+		if source[i] == ',' {
+			if next := nextCode(source, i+1); next < len(source) && source[next] == '>' {
+				out[i] = ' '
+			}
+		}
+		i++
+	}
+	return out
 }
 
 // forEachAnnotation calls visit for every annotation in code: with its simple
