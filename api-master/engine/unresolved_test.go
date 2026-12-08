@@ -66,7 +66,7 @@ func TestReportUnresolved_EmptyWritesNothing(t *testing.T) {
 	reportUnresolved(&buf, nil, "")
 	reportUnresolved(&buf, map[string]int{}, "")
 	// Nothing unresolved, nothing to download.
-	reportUnresolved(&buf, nil, "run `mvn -DskipTests compile` in /p")
+	reportUnresolved(&buf, nil, "run `mvn test-compile` in /p")
 
 	if buf.Len() != 0 {
 		t.Errorf("no unresolved types must produce no output, got %q", buf.String())
@@ -91,12 +91,12 @@ func TestReportUnresolved_OneType(t *testing.T) {
 func TestReportUnresolved_SaysHowToDownloadTheDependencies(t *testing.T) {
 	var buf bytes.Buffer
 
-	reportUnresolved(&buf, map[string]int{"Fraction": 1, "Page": 2}, "reload the project in the IDE, or run `mvn -DskipTests compile` in /p")
+	reportUnresolved(&buf, map[string]int{"Fraction": 1, "Page": 2}, "reload the project in the IDE, or run `mvn test-compile` in /p")
 
 	want := "warning: 2 types could not be resolved\n" +
 		"  Page                 2 occurrences\n" +
 		"  Fraction             1 occurrence\n" +
-		"  Some may be types of dependencies whose jars are not in the local repository: to read them, reload the project in the IDE, or run `mvn -DskipTests compile` in /p, and export again.\n"
+		"  Some may be types of dependencies whose jars are not in the local repository: to read them, reload the project in the IDE, or run `mvn test-compile` in /p, and export again.\n"
 	if buf.String() != want {
 		t.Errorf("reportUnresolved output:\n%q\nwant:\n%q", buf.String(), want)
 	}
@@ -115,7 +115,7 @@ func (m *dependencyCollector) DependencyResolution() collector.DependencyResolut
 // Run gives the unresolved types the remedy of the dependency resolution, and
 // only when that resolution ran.
 func TestRun_UnresolvedTypesSayHowToDownloadWhenResolutionRan(t *testing.T) {
-	const download = "reload the project in the IDE, or run `mvn -DskipTests compile` in /p"
+	const download = "reload the project in the IDE, or run `mvn test-compile` in /p"
 	for _, tt := range []struct {
 		name  string
 		state collector.DependencyResolutionState
@@ -155,6 +155,10 @@ func TestRun_UnresolvedTypesSayHowToDownloadWhenResolutionRan(t *testing.T) {
 			}
 			if got := strings.Contains(stderr.String(), "to read them, "+download); got != tt.hint {
 				t.Errorf("hint shown = %v, want %v:\n%s", got, tt.hint, stderr.String())
+			}
+			// The advice goes to stderr only: the export is unchanged.
+			if stdout.String() != "formatted output" {
+				t.Errorf("stdout = %q, want the formatted output only", stdout.String())
 			}
 		})
 	}

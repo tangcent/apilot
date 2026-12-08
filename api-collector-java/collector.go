@@ -5,7 +5,6 @@ package javacollector
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -383,10 +382,11 @@ type Dependencies struct {
 	// session is the indexer process the resolver reads through, when it reads
 	// through one that Close has to end.
 	session indexerSession
-	// treeVersions holds the versions the project's resolved tree names, by
-	// groupId:artifactId, when the indexer reads the classes of the tree from
-	// the jars on disk; a class read from another version of one of them was
-	// then read from a stand-in for a jar that is not there.
+	// treeVersions holds the versions the resolved tree of a Maven project
+	// names, by groupId:artifactId, when the indexer reads the classes of the
+	// tree from the jars on disk; a class it reports reading from another
+	// version of one of them was then read from a stand-in for a jar that is not
+	// there (see downloadGuidance for Gradle).
 	treeVersions map[string][]string
 	// download says how to put the project's dependency jars on disk.
 	download string
@@ -506,33 +506,27 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 	deps := active(detail, session)
 	if deps.resolver != nil {
 		deps.resolver.SetProjectPath(sourceDir)
-		if versionErr == nil && maven.ReadsTreeJars(version) && project.Tree == "resolved" {
+		if versionErr == nil && maven.ReadsTreeJars(version) && project.Tree == "resolved" && project.Kind == "maven" {
 			deps.treeVersions = project.Versions
-			deps.download = downloadGuidance(project.Kind, sourceDir)
+			deps.download = downloadGuidance(sourceDir)
 		}
 	}
 	return deps
 }
 
-// downloadGuidance says how to put the jars of the dependencies of the project
-// in sourceDir on disk, for the build the indexer found there. A Maven build
-// compiles: `mvn dependency:resolve` fails on a module that depends on another
-// module of the build not yet installed, which compiling reads from the build.
-// A Gradle build runs its wrapper when it has one, as the indexer does.
-func downloadGuidance(kind, sourceDir string) string {
-	switch kind {
-	case "maven":
-		return fmt.Sprintf("reload the project in the IDE, or run `mvn -DskipTests compile` in %s", sourceDir)
-	case "gradle":
-		gradle := "gradle"
-		for _, wrapper := range []string{"gradlew", "gradlew.bat"} {
-			if _, err := os.Stat(filepath.Join(sourceDir, wrapper)); err == nil {
-				gradle = "./gradlew"
-			}
-		}
-		return fmt.Sprintf("reload the project in the IDE, or run `%s classes` in %s", gradle, sourceDir)
-	}
-	return ""
+// downloadGuidance says how to put the jars of the dependencies of the Maven
+// project in sourceDir on disk. Compiling the tests resolves every scope the
+// tree lists, compile, runtime and test, and reads the modules of the build
+// from the build: `mvn dependency:resolve` fails on a module that depends on
+// another module of the build not yet installed, and `compile` downloads
+// neither runtime nor test dependencies.
+//
+// A Gradle tree, as the indexer reads it, can name a version that conflict
+// resolution replaced, whose jar Gradle never downloads; a type read from the
+// replacing version says nothing then about a missing jar, so a Gradle build
+// gets no stand-ins and no advice.
+func downloadGuidance(sourceDir string) string {
+	return fmt.Sprintf("reload the project in the IDE, or run `mvn test-compile` in %s", sourceDir)
 }
 
 // unpinnedTreeDetail explains why versions may not follow the project when its

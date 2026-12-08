@@ -174,10 +174,10 @@ func PinsProjectVersions(version string) bool {
 
 // ReadsTreeJars reports whether a CLI version reads the classes of a project's
 // dependency tree from the jars in the local repositories, which it does from
-// 1.3.0: a class it reads from a version other than the one the tree names is
-// then one whose jar of that version is not on disk. An older CLI reads them
-// from its index, and a version that cannot be read is not taken for a newer
-// one.
+// 1.3.0: a class it reports reading from a version other than the one a Maven
+// tree names is then one whose jar of that version is not on disk. An older
+// CLI reads them from its index, and a version that cannot be read is not taken
+// for a newer one.
 func ReadsTreeJars(version string) bool {
 	var major, minor int
 	if _, err := fmt.Sscanf(strings.TrimPrefix(version, "v"), "%d.%d", &major, &minor); err != nil {

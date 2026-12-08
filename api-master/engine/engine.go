@@ -326,13 +326,22 @@ func countOf(n int, singular, plural string) string {
 	return fmt.Sprintf("%d %s", n, plural)
 }
 
-// standInTypes shows at most three of a dependency's types by their simple
-// names, which tell them apart within one dependency, and how many more.
+// standInTypes shows at most three of a dependency's types, and how many more:
+// by their simple names, or by their full names where two types of the
+// dependency share a simple name.
 func standInTypes(types []string) string {
 	const shown = 3
+	simple := func(t string) string { return t[strings.LastIndex(t, ".")+1:] }
+	shared := map[string]int{}
+	for _, t := range types {
+		shared[simple(t)]++
+	}
 	names := make([]string, 0, shown)
 	for _, t := range types[:min(shown, len(types))] {
-		names = append(names, t[strings.LastIndex(t, ".")+1:])
+		if name := simple(t); shared[name] == 1 {
+			t = name
+		}
+		names = append(names, t)
 	}
 	if len(types) <= shown {
 		return strings.Join(names, ", ")
@@ -381,15 +390,21 @@ func reportDependencyResolution(w io.Writer, dr collector.DependencyResolution) 
 		}
 		if len(dr.StandIns) > 0 {
 			types := 0
+			dependencies := map[string]bool{}
 			for _, s := range dr.StandIns {
 				types += len(s.Types)
+				dependencies[s.Artifact] = true
 			}
-			verb := "were"
-			if types == 1 {
-				verb = "was"
+			// One dependency can be read from more than one other version.
+			switch {
+			case types == 1:
+				fmt.Fprintf(w, "warning: 1 dependency type was read from another version, because the jar of the version the project uses is not in the local repository:\n")
+			case len(dr.StandIns) == 1:
+				fmt.Fprintf(w, "warning: %d dependency types of 1 dependency were read from another version, because the jar of the version the project uses is not in the local repository:\n", types)
+			default:
+				fmt.Fprintf(w, "warning: %d dependency types of %s were read from other versions, because the jars of the versions the project uses are not in the local repository:\n",
+					types, countOf(len(dependencies), "dependency", "dependencies"))
 			}
-			fmt.Fprintf(w, "warning: %s %s read from other versions of %s, because the jar of the version the project uses is not in the local repository:\n",
-				countOf(types, "dependency type", "dependency types"), verb, countOf(len(dr.StandIns), "dependency", "dependencies"))
 			for _, s := range dr.StandIns {
 				fmt.Fprintf(w, "  %s %s, read from %s: %s (%s)\n", s.Artifact, s.Version, s.ReadFrom,
 					countOf(len(s.Types), "type", "types"), standInTypes(s.Types))

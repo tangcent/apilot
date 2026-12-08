@@ -3,8 +3,6 @@ package javacollector
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -66,9 +64,10 @@ func treeIndexer(kind, tree string, coordinates []string, reads map[string]read)
 	}
 }
 
-// The classes the indexer reads from another version of a dependency the
-// project's tree names are reported by dependency, from 1.3.0, which reads the
-// tree's jars from disk: the jar of the version the tree names is not there.
+// The classes the indexer reads from another version of a dependency a Maven
+// project's resolved tree names are reported by dependency, from 1.3.0, which
+// reads the tree's jars from disk: the jar of the version the tree names is not
+// there.
 // A class of an artifact the tree does not name, or one read at the project's
 // version, is not.
 func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
@@ -112,7 +111,7 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 		if !reflect.DeepEqual(dr.Unpinned, wantUnpinned) {
 			t.Errorf("unpinned = %q, want %q", dr.Unpinned, wantUnpinned)
 		}
-		if want := "reload the project in the IDE, or run `mvn -DskipTests compile` in " + dir; dr.Download != want {
+		if want := "reload the project in the IDE, or run `mvn test-compile` in " + dir; dr.Download != want {
 			t.Errorf("download = %q, want %q", dr.Download, want)
 		}
 		if dr.ResolvedTypes != len(reads) {
@@ -120,36 +119,18 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 		}
 	})
 
-	t.Run("a Gradle build", func(t *testing.T) {
-		dr, dir := resolve(t, "1.4.2", "gradle", "resolved")
-		if len(dr.StandIns) != 3 {
-			t.Errorf("stand-ins = %+v", dr.StandIns)
-		}
-		if want := "reload the project in the IDE, or run `gradle classes` in " + dir; dr.Download != want {
-			t.Errorf("download = %q, want %q", dr.Download, want)
-		}
-	})
-
-	// The wrapper of a Gradle build runs it, as the indexer runs it.
-	for _, wrapper := range []string{"gradlew", "gradlew.bat"} {
-		if got := downloadGuidance("gradle", writeFile(t, wrapper)); !strings.Contains(got, "`./gradlew classes`") {
-			t.Errorf("with %s: download = %q", wrapper, got)
-		}
-	}
-	if got := downloadGuidance("none", t.TempDir()); got != "" {
-		t.Errorf("without a known build: download = %q, want none", got)
-	}
-
-	// A CLI that reads from its index, or one whose version is unknown, and a
-	// tree that was not resolved, say nothing about jars: every class not read
+	// A CLI that reads from its index, or one whose version is unknown, a tree
+	// that was not resolved, and a Gradle tree, whose versions can be ones
+	// conflict resolution replaced, say nothing about jars: every class not read
 	// from the project's version is listed as before.
-	for _, tt := range []struct{ name, version, view string }{
-		{"1.2.1", "1.2.1", "resolved"},
-		{"an unknown version", "dev", "resolved"},
-		{"a tree not resolved", "1.3.0", "declared"},
+	for _, tt := range []struct{ name, version, kind, view string }{
+		{"1.2.1", "1.2.1", "maven", "resolved"},
+		{"an unknown version", "dev", "maven", "resolved"},
+		{"a tree not resolved", "1.3.0", "maven", "declared"},
+		{"a Gradle build", "1.4.2", "gradle", "resolved"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			dr, _ := resolve(t, tt.version, "maven", tt.view)
+			dr, _ := resolve(t, tt.version, tt.kind, tt.view)
 			if dr.StandIns != nil || dr.Download != "" {
 				t.Errorf("stand-ins %+v, download %q; want none", dr.StandIns, dr.Download)
 			}
@@ -158,16 +139,6 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 			}
 		})
 	}
-}
-
-// writeFile makes a directory holding an empty file of the given name.
-func writeFile(t *testing.T, name string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // Stand-ins are ordered by how many types each holds, then by name.
