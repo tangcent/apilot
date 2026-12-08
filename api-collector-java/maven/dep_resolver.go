@@ -145,6 +145,18 @@ func (r *MavenDependencyResolver) Unpinned() []string {
 	return out
 }
 
+// UnpinnedArtifacts maps each class Unpinned lists to the artifact it was read
+// from, as groupId:artifactId:version.
+func (r *MavenDependencyResolver) UnpinnedArtifacts() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(r.unpinned))
+	for class, artifact := range r.unpinned {
+		out[class] = artifact
+	}
+	return out
+}
+
 // Failed lists the classes whose lookup failed, each as "class: reason": the
 // CLI exited with an error, answered in a shape the resolver does not know,
 // or returned a source no parser could read. A class missing from the index

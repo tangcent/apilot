@@ -140,6 +140,9 @@ func TestResolveClass_ExploresTheClassPinnedToTheProject(t *testing.T) {
 	if got := r.Unpinned(); len(got) != 0 {
 		t.Errorf("a pinned class is not reported: %v", got)
 	}
+	if got := r.UnpinnedArtifacts(); len(got) != 0 {
+		t.Errorf("UnpinnedArtifacts = %v, want none for a pinned class", got)
+	}
 
 	// The answer is cached.
 	r.ResolveClass("com.example.lib.Page")
@@ -179,6 +182,17 @@ func TestResolveClass_ReportsAClassTheIndexerCouldNotPin(t *testing.T) {
 	if got := r.Unpinned(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unpinned = %v, want %v", got, want)
 	}
+	wantArtifacts := map[string]string{"com.example.lib.Page": "com.example:lib:1.0.0"}
+	got := r.UnpinnedArtifacts()
+	if !reflect.DeepEqual(got, wantArtifacts) {
+		t.Errorf("UnpinnedArtifacts = %v, want %v", got, wantArtifacts)
+	}
+	// The map is the caller's own: changing it changes nothing the resolver keeps.
+	got["com.example.lib.Page"] = "changed"
+	got["com.example.lib.Other"] = "added"
+	if again := r.UnpinnedArtifacts(); !reflect.DeepEqual(again, wantArtifacts) {
+		t.Errorf("UnpinnedArtifacts after the caller changed its map = %v, want %v", again, wantArtifacts)
+	}
 }
 
 func TestResolveClass_WithoutAProjectTreeNothingIsListedAsUnpinned(t *testing.T) {
@@ -192,6 +206,9 @@ func TestResolveClass_WithoutAProjectTreeNothingIsListedAsUnpinned(t *testing.T)
 	}
 	if got := r.Unpinned(); len(got) != 0 {
 		t.Errorf("Unpinned = %v, want none", got)
+	}
+	if got := r.UnpinnedArtifacts(); len(got) != 0 {
+		t.Errorf("UnpinnedArtifacts = %v, want none", got)
 	}
 }
 
@@ -504,6 +521,39 @@ func TestPinsProjectVersions(t *testing.T) {
 	}
 }
 
+func TestReadsTreeJars(t *testing.T) {
+	for version, want := range map[string]bool{
+		"1.3.0": true, "1.3.2": true, "1.10.0": true, "2.0.0": true, "v1.3.0": true,
+		"1.2.3": false, "1.2.0": false, "1.1.0": false, "0.9.0": false,
+		"dev": false, "": false, // unknown: not taken for a CLI that reads the jars
+	} {
+		if got := ReadsTreeJars(version); got != want {
+			t.Errorf("ReadsTreeJars(%q) = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// The resolved view names the version of each dependency; a dependency listed
+// with several classifiers can be at several versions, each kept once.
+func TestLoadProjectContext_KeepsTheVersionsOfTheTree(t *testing.T) {
+	answer := `{"kind":"maven","tree":"resolved","declared":[],"resolved":{"coordinates":[
+		{"groupId":"com.example","artifactId":"lib","version":"2.0.0","scope":"compile"},
+		{"groupId":"com.example","artifactId":"lib","version":"2.0.0","classifier":"jdk11","scope":"compile"},
+		{"groupId":"com.example","artifactId":"tools","version":"4.1","classifier":"jdk11","scope":"compile"},
+		{"groupId":"com.example","artifactId":"tools","version":"4.2","scope":"test"},
+		{"groupId":"com.example","artifactId":"broken"},
+		{}
+	]}}`
+	got, err := loadProjectContext(func(args ...string) ([]byte, error) { return []byte(answer), nil }, "/work/service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"com.example:lib": {"2.0.0"}, "com.example:tools": {"4.1", "4.2"}}
+	if got.Resolved != 6 || !reflect.DeepEqual(got.Versions, want) {
+		t.Errorf("resolved %d, versions %v; want 6 and %v", got.Resolved, got.Versions, want)
+	}
+}
+
 func TestLoadProjectContext(t *testing.T) {
 	context := func(tree string, declared, resolved int, resolveError string) string {
 		answer := map[string]any{"kind": "maven", "tree": tree, "declared": make([]map[string]string, declared), "resolveError": resolveError}
@@ -540,7 +590,7 @@ func TestLoadProjectContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("context = %+v, want %+v", got, tc.want)
 			}
 			if len(calls) != tc.calls {

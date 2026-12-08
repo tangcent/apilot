@@ -49,14 +49,39 @@ type DependencyResolution struct {
 
 	// Unpinned lists the resolved types that could not be pinned to the
 	// version the project's dependency tree names, each as
-	// "type (artifact it was read from)". Meaningful only for Active.
+	// "type (artifact it was read from)", except those StandIns lists.
+	// Meaningful only for Active.
 	Unpinned []string
+
+	// StandIns lists, by dependency, the resolved types read from another
+	// version of a dependency because the jar of the version the project uses
+	// is not in the local repository. Meaningful only for Active.
+	StandIns []DependencyStandIn
+
+	// Download says how to put the jars of the project's dependencies in the
+	// local repository, when types are read from those jars and the project's
+	// build is known: what to run, and where. Empty otherwise.
+	Download string
 
 	// Failed lists the types whose lookup failed, each as "type: reason":
 	// the tool errored or answered in a shape the resolver does not know.
 	// A type the tool simply does not have is not a failure. Meaningful only
 	// for Active.
 	Failed []string
+}
+
+// DependencyStandIn is a dependency whose types were read from another version
+// because the jar of the version the project uses is not in the local
+// repository.
+type DependencyStandIn struct {
+	// Artifact is the dependency, as groupId:artifactId.
+	Artifact string
+	// Version is the version the project uses.
+	Version string
+	// ReadFrom is the version the types were read from.
+	ReadFrom string
+	// Types are the types read from it, sorted.
+	Types []string
 }
 
 // DependencyResolutionReporter is an optional interface implemented by

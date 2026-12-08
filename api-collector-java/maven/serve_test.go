@@ -688,7 +688,7 @@ public class Fetched {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gotCtx != wantCtx || gotCtx.Tree != "resolved" || gotCtx.Resolved != 3 {
+		if !reflect.DeepEqual(gotCtx, wantCtx) || gotCtx.Tree != "resolved" || gotCtx.Resolved != 3 {
 			t.Errorf("project context through the session %+v, one-shot %+v", gotCtx, wantCtx)
 		}
 	})
