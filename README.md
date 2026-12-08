@@ -302,7 +302,8 @@ types read from another version of a dependency the resolved tree names are
 reported by dependency: the version the project uses, the version they were
 read from, and what to run to download the jars (reload the project in the IDE,
 or `mvn -DskipTests compile` in the project, which also reads its own modules,
-where `mvn dependency:resolve` fails on a module not installed yet). The list
+where `mvn dependency:resolve` fails on a module not installed yet; for a Gradle
+build, its `classes` task, through its wrapper when it has one). The list
 of unresolved types then ends with the same advice, since a type of a
 dependency of which no version is on disk is unresolved. Other types the
 indexer reports reading from another version are listed with the version each

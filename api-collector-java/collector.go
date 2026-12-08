@@ -5,6 +5,7 @@ package javacollector
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -517,12 +518,19 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 // in sourceDir on disk, for the build the indexer found there. A Maven build
 // compiles: `mvn dependency:resolve` fails on a module that depends on another
 // module of the build not yet installed, which compiling reads from the build.
+// A Gradle build runs its wrapper when it has one, as the indexer does.
 func downloadGuidance(kind, sourceDir string) string {
 	switch kind {
 	case "maven":
 		return fmt.Sprintf("reload the project in the IDE, or run `mvn -DskipTests compile` in %s", sourceDir)
 	case "gradle":
-		return fmt.Sprintf("reload the project in the IDE, or run `gradle classes` in %s", sourceDir)
+		gradle := "gradle"
+		for _, wrapper := range []string{"gradlew", "gradlew.bat"} {
+			if _, err := os.Stat(filepath.Join(sourceDir, wrapper)); err == nil {
+				gradle = "./gradlew"
+			}
+		}
+		return fmt.Sprintf("reload the project in the IDE, or run `%s classes` in %s", gradle, sourceDir)
 	}
 	return ""
 }

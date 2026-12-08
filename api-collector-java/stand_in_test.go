@@ -3,6 +3,8 @@ package javacollector
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -128,6 +130,16 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 		}
 	})
 
+	// The wrapper of a Gradle build runs it, as the indexer runs it.
+	for _, wrapper := range []string{"gradlew", "gradlew.bat"} {
+		if got := downloadGuidance("gradle", writeFile(t, wrapper)); !strings.Contains(got, "`./gradlew classes`") {
+			t.Errorf("with %s: download = %q", wrapper, got)
+		}
+	}
+	if got := downloadGuidance("none", t.TempDir()); got != "" {
+		t.Errorf("without a known build: download = %q, want none", got)
+	}
+
 	// A CLI that reads from its index, or one whose version is unknown, and a
 	// tree that was not resolved, say nothing about jars: every class not read
 	// from the project's version is listed as before.
@@ -146,6 +158,16 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeFile makes a directory holding an empty file of the given name.
+func writeFile(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // Stand-ins are ordered by how many types each holds, then by name.
