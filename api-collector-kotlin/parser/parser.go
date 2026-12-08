@@ -50,7 +50,15 @@ func (p *Parser) ParseFile(path string) (*ParseResult, error) {
 
 // ParseSource parses Kotlin source read from elsewhere, such as a class of a
 // dependency's sources JAR. path names the source in messages.
+//
+// A source that does not end with a line break is read as if it did: the
+// grammar can read the last declaration of such a file as an expression (see
+// readFoldedDeclaration). The break goes after the last byte, so positions and
+// line numbers stay as they are.
 func (p *Parser) ParseSource(path string, source []byte) (*ParseResult, error) {
+	if n := len(source); n > 0 && source[n-1] != '\n' {
+		source = append(source[:n:n], '\n')
+	}
 	tree := p.parser.Parse(source, nil)
 	if tree == nil {
 		return nil, fmt.Errorf("parsing %s: parser returned no tree", path)

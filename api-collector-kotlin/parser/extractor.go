@@ -104,6 +104,13 @@ func extractFile(root *tree_sitter.Node, source []byte, filePath string, result 
 					})
 					continue
 				}
+				if decl := foldedDeclaration(child, source); decl != nil {
+					if result.Error != nil {
+						return
+					}
+					readFoldedDeclaration(child, decl, source, packageName, filePath, imports, result)
+					continue
+				}
 				// A declaration can be wrapped in annotation expressions at
 				// file scope. Descend so the class is not missed.
 				visit(child)
@@ -874,8 +881,12 @@ func leadingAnnotations(node *tree_sitter.Node, source []byte, filePath string) 
 			return anns, kdoc, nil
 		case "annotated_expression":
 			// An annotation class the grammar did not recognise belongs to
-			// itself, not to the declaration that follows it.
+			// itself, not to the declaration that follows it; so does a
+			// declaration the grammar folded into an expression.
 			if _, ok := annotationClassName(prev, source); ok {
+				return anns, kdoc, nil
+			}
+			if foldedDeclaration(prev, source) != nil {
 				return anns, kdoc, nil
 			}
 			got, err := collectAnnotatedExpression(prev, source, filePath)
