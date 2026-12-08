@@ -106,7 +106,7 @@ func TestReportDependencyResolution_OneStandIn(t *testing.T) {
 
 	// Without a known build, no remedy is made up.
 	want := "info: resolved 1 type from dependencies\n" +
-		"warning: 3 dependency types of 1 dependency were read from another version, because the jar of the version the project uses is not in the local repository:\n" +
+		"warning: 3 dependency types of 1 dependency was read from another version, because the jar of the version the project uses is not in the local repository:\n" +
 		"  g:a 2, read from 1: 3 types (T, U, V)\n"
 	if buf.String() != want {
 		t.Errorf("reportDependencyResolution output:\n%s\nwant:\n%s", buf.String(), want)
@@ -160,7 +160,7 @@ func TestReportDependencyResolution_StandInTypesThatShareASimpleName(t *testing.
 		},
 	})
 
-	want := "warning: 4 dependency types of 1 dependency were read from another version, because the jar of the version the project uses is not in the local repository:\n" +
+	want := "warning: 4 dependency types of 1 dependency was read from another version, because the jar of the version the project uses is not in the local repository:\n" +
 		"  g:a 2, read from 1: 4 types (p.Page, Page$Sort, q.Page and 1 more)\n"
 	if buf.String() != want {
 		t.Errorf("reportDependencyResolution output:\n%s\nwant:\n%s", buf.String(), want)

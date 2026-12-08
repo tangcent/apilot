@@ -309,7 +309,9 @@ the same advice, since a type of a dependency of which no version is on disk is
 unresolved. Other types the indexer reports reading from another version are
 listed with the version each was read from, and a lookup that fails is listed
 with the reason. A Gradle tree, as the indexer reads it, can name a version that
-conflict resolution replaced, so its types are listed that way too. Up to maven-indexer-cli 1.2.1, the indexer pins only the classes
+conflict resolution replaced, so its types are listed that way too.
+
+Up to maven-indexer-cli 1.2.1, the indexer pins only the classes
 of the first artifact of the tree it has indexed, which is often the project
 itself ([maven-indexer-mcp#28](https://github.com/tangcent/maven-indexer-mcp/pull/28));
 the other classes are read from the version the index holds and listed in

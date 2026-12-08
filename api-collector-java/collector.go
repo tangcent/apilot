@@ -526,7 +526,7 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 // replacing version says nothing then about a missing jar, so a Gradle build
 // gets no stand-ins and no advice.
 func downloadGuidance(sourceDir string) string {
-	return fmt.Sprintf("reload the project in the IDE, or run `mvn test-compile` in %s", sourceDir)
+	return fmt.Sprintf("reload the project in the IDE, or run `mvn test-compile` in \"%s\"", sourceDir)
 }
 
 // unpinnedTreeDetail explains why versions may not follow the project when its

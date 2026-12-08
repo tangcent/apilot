@@ -400,7 +400,7 @@ func reportDependencyResolution(w io.Writer, dr collector.DependencyResolution) 
 			case types == 1:
 				fmt.Fprintf(w, "warning: 1 dependency type was read from another version, because the jar of the version the project uses is not in the local repository:\n")
 			case len(dr.StandIns) == 1:
-				fmt.Fprintf(w, "warning: %d dependency types of 1 dependency were read from another version, because the jar of the version the project uses is not in the local repository:\n", types)
+				fmt.Fprintf(w, "warning: %d dependency types of 1 dependency was read from another version, because the jar of the version the project uses is not in the local repository:\n", types)
 			default:
 				fmt.Fprintf(w, "warning: %d dependency types of %s were read from other versions, because the jars of the versions the project uses are not in the local repository:\n",
 					types, countOf(len(dependencies), "dependency", "dependencies"))

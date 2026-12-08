@@ -111,7 +111,7 @@ func TestDependencies_StandInsForJarsNotOnDisk(t *testing.T) {
 		if !reflect.DeepEqual(dr.Unpinned, wantUnpinned) {
 			t.Errorf("unpinned = %q, want %q", dr.Unpinned, wantUnpinned)
 		}
-		if want := "reload the project in the IDE, or run `mvn test-compile` in " + dir; dr.Download != want {
+		if want := "reload the project in the IDE, or run `mvn test-compile` in \"" + dir + "\""; dr.Download != want {
 			t.Errorf("download = %q, want %q", dr.Download, want)
 		}
 		if dr.ResolvedTypes != len(reads) {
