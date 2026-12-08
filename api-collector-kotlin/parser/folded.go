@@ -184,8 +184,9 @@ func isComment(node *tree_sitter.Node) bool {
 }
 
 // foldedKeyword finds the name after the first class, interface or object
-// keyword of a declaration's text.
-var foldedKeyword = regexp.MustCompile(`\b(?:class|interface|object)\s+([\p{L}_][\p{L}\p{N}_]*)`)
+// keyword of a declaration's text, with its backticks when it is written in
+// them, as the extractor names the class.
+var foldedKeyword = regexp.MustCompile("\\b(?:class|interface|object)\\s+(`[^`\\r\\n]+`|[\\p{L}_][\\p{L}\\p{N}_]*)")
 
 // foldedName names a folded declaration by the name its text gives it after the
 // keyword, whatever shape the grammar folded it into.
