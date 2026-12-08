@@ -11,18 +11,20 @@ import (
 	model "github.com/tangcent/apilot/api-model"
 )
 
-// testdata/folded-class holds two controllers the grammar reads as annotated
-// expressions: DemoController.kt does not end with a line break, and
-// FileSystemController.kt (after gotson/komga's) is followed by its models.
+// testdata/folded-class holds three controllers the grammar reads as annotated
+// expressions (TestCollectorFixturesFold in the parser package checks that it
+// does): DemoController.kt does not end with a line break,
+// FileSystemController.kt (after gotson/komga's) is followed by its models, and
+// OpenController.kt, declared `public open class`, by a data class.
 // testdata/folded-class-reference is the same project with a line break at the
-// end of DemoController.kt and the models in a file of their own, which the
-// grammar reads as declarations. Both export the same endpoints.
+// end of DemoController.kt and the other declarations in files of their own,
+// which the grammar reads as declarations. Both export the same endpoints.
 func TestFoldedControllersExportAsTheReference(t *testing.T) {
 	want, cw := collectDir(t, "testdata/folded-class-reference")
 	got, c := collectDir(t, "testdata/folded-class")
 
 	paths := endpointPaths(want)
-	if !reflect.DeepEqual(paths, []string{"GET /demo/hello", "POST /demo/echo", "POST /api/v1/filesystem"}) {
+	if !reflect.DeepEqual(paths, []string{"GET /demo/hello", "POST /demo/echo", "POST /api/v1/filesystem", "GET /open/hello"}) {
 		t.Fatalf("reference endpoints = %v", paths)
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -66,6 +68,7 @@ func TestFoldedControllerInASelectedFile(t *testing.T) {
 	for file, want := range map[string][]string{
 		"DemoController.kt":       {"GET /demo/hello", "POST /demo/echo"},
 		"FileSystemController.kt": {"POST /api/v1/filesystem"},
+		"OpenController.kt":       {"GET /open/hello"},
 	} {
 		path := filepath.Join(dir, "src", "main", "kotlin", "com", "example", "folded", file)
 		c := New().(*KotlinCollector)

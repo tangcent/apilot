@@ -1,20 +1,12 @@
 package com.example.folded
 
-import org.springframework.http.MediaType
-import org.springframework.security.access.prepost.PreAuthorize
-import org.springframework.web.bind.annotation.PostMapping
-import org.springframework.web.bind.annotation.RequestBody
-import org.springframework.web.bind.annotation.RequestMapping
-import org.springframework.web.bind.annotation.RestController
-
 @RestController
 @RequestMapping("api/v1/filesystem", produces = [MediaType.APPLICATION_JSON_VALUE])
 @PreAuthorize("hasRole('ADMIN')")
 @Tag(name = Names.FILE_SYSTEM)
 class FileSystemController {
-  private val separator = "/"
+  private val fs = FileSystems.getDefault()
 
-  /** Lists a directory. */
   @PostMapping
   @Operation(
     summary = "Directory listing",
@@ -26,6 +18,6 @@ class FileSystemController {
     if (request.path.isEmpty()) {
       DirectoryListingDto(directories = listOf())
     } else {
-      DirectoryListingDto(parent = request.path + separator)
+      DirectoryListingDto(parent = request.path)
     }
 }

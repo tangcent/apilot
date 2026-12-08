@@ -1,8 +1,6 @@
 package com.example.folded
 
-/** What to list. */
 data class DirectoryRequestDto(
-  /** The directory. */
   val path: String = "",
   val showFiles: Boolean = false,
 )

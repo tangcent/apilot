@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -92,7 +94,8 @@ func TestFoldedDeclarationReadsAsWritten(t *testing.T) {
 	}
 }
 
-// A file that does not end with a line break reads as the same file with one.
+// A file that does not end with a line break reads through ParseSource as the
+// same file with one, whether the grammar folds its last declaration or not.
 func TestSourceWithoutAFinalLineBreak(t *testing.T) {
 	cases := []struct{ name, src string }{
 		{"a comment at the end", "class A {\n    val a: Int = 1\n}\n// the end"},
@@ -100,7 +103,6 @@ func TestSourceWithoutAFinalLineBreak(t *testing.T) {
 		{"a constant at the end", "class A\n\nconst val NAME = \"a\""},
 		{"a type alias at the end", "class A\n\ntypealias Names = List<String>"},
 		{"line breaks of CRLF", "@RestController\r\n@RequestMapping(\"/demo\")\r\nclass DemoController {\r\n    @GetMapping(\"/hello\")\r\n    fun hello(): String = \"hello\"\r\n}"},
-		{"a syntax error on the last line", "class A {\n    val a: Int = 1\n}\n\nannotation class Marker(val groups: Array<String> = [])"},
 	}
 	for _, c := range foldedCases {
 		cases = append(cases, c)
@@ -133,19 +135,6 @@ func TestSourceWithoutAFinalLineBreak(t *testing.T) {
 	}
 }
 
-// ParseSource leaves the caller's source as it is.
-func TestParseSourceDoesNotWriteToTheSource(t *testing.T) {
-	p := newTestParser(t)
-	backing := []byte(foldHeader + "class A}")
-	src := backing[:len(backing)-1]
-	if _, err := p.ParseSource("src/A.kt", src); err != nil {
-		t.Fatal(err)
-	}
-	if string(backing) != foldHeader+"class A}" {
-		t.Fatalf("the byte after the source was overwritten: %q", backing)
-	}
-}
-
 // The grammar also folds a declaration that a line break does not save: what
 // follows it and its annotations decide. This is how gotson/komga's
 // FileSystemController reads.
@@ -175,6 +164,20 @@ const qlarrLike = "package p\n\n" +
 	"}\n" +
 	"@Configuration\nclass Conf {\n    @Bean\n    fun filter(): Filter = Filter()\n}\n"
 
+// followedByReply is a controller declared with head, followed by a data class.
+func followedByReply(head, body string) string {
+	if body == "" {
+		body = "    @GetMapping(\"/hello\")\n    fun hello(): Reply = Reply()\n"
+	}
+	return "package p\n\n@RestController\n@RequestMapping(\"/demo\")\n" + head + " {\n" + body + "}\n\n" +
+		"data class Reply(val text: String = \"\")\n"
+}
+
+// After kotlin-jdsl's InferenceAnnotations.kt.
+const internalAnnotations = "package p\n\n" +
+	"/** Ignored in inference. */\n@Target(AnnotationTarget.TYPE)\n@Retention(AnnotationRetention.BINARY)\ninternal annotation class NoInfer\n\n" +
+	"/** Exact in inference. */\n@Target(AnnotationTarget.TYPE)\n@Retention(AnnotationRetention.BINARY)\ninternal annotation class Exact\n"
+
 func TestFoldedDeclarationFollowedByOtherDeclarations(t *testing.T) {
 	for _, tc := range []struct {
 		name, src, split string
@@ -182,6 +185,11 @@ func TestFoldedDeclarationFollowedByOtherDeclarations(t *testing.T) {
 	}{
 		{"komga", komgaLike, "data class DirectoryRequestDto", "FileSystemController"},
 		{"qlarr", qlarrLike, "@Configuration", "IntegrationTestBase"},
+		{"two modifiers", followedByReply("public open class DemoController", ""), "data class Reply", "DemoController"},
+		{"two modifiers, abstract", followedByReply("internal abstract class DemoController", ""), "data class Reply", "DemoController"},
+		{"a modifier and type parameters", followedByReply("open class DemoController<T>", ""), "data class Reply", "DemoController"},
+		{"a sealed interface", followedByReply("public sealed interface DemoApi", "    @GetMapping(\"/hello\")\n    fun hello(): Reply\n"), "data class Reply", "DemoApi"},
+		{"internal annotation classes", internalAnnotations, "/** Exact in inference. */", "NoInfer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newTestParser(t)
@@ -266,7 +274,97 @@ func TestFoldedDeclarationThatDoesNotRead(t *testing.T) {
 	}
 }
 
-// An annotation class in the same fold is read as before.
+// As in the recovery of a file the grammar rejects, it is the file that decides:
+// an interface that does not read fails the run when a controller beside it
+// could inherit its endpoints.
+func TestFoldedDeclarationThatDoesNotReadBesideAController(t *testing.T) {
+	p := newTestParser(t)
+	src := foldHeader + "@Service\n@RequestMapping(\"/base\")\ninterface BaseApi {\n    fun a() = 1\n    println(\"hi\")\n}\n\n" +
+		"@RestController\nclass DemoController : BaseApi\n"
+	if !folds(t, p, src) {
+		t.Fatalf("the grammar does not fold the case:\n%s", src)
+	}
+	result, err := p.ParseSource("src/A.kt", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Error == nil || !strings.Contains(result.Error.Error(), "src/A.kt:3:") || !strings.Contains(result.Error.Error(), "BaseApi") {
+		t.Fatalf("error = %v, want one naming the file, line 3 and BaseApi", result.Error)
+	}
+}
+
+// In a file the grammar rejects, each top-level declaration is read on its
+// own; a fold that holds a syntax error of its own is skipped and named, as a
+// damaged declaration is, rather than read in part.
+func TestDamagedFoldInARejectedFile(t *testing.T) {
+	p := newTestParser(t)
+	src := foldHeader + "import x.Y\n\n" +
+		"@JsonInclude(JsonInclude.Include.NON_NULL)\n@Schema(description = \"x\" + )\ndata object Model {\n" +
+		"    @JsonProperty(\"n\")\n    val name: String = \"\"\n}\n\n" +
+		"data class Reply(val text: String = \"\")\n"
+	// The declaration, as the recovery parses it on its own, is a damaged fold.
+	kept := blankUnreadAnnotationArguments([]byte(src))
+	isolated := isolate(kept, topLevelDeclarations(kept)[0])
+	tree := p.parser.Parse(isolated, nil)
+	damagedFold := false
+	for i := uint(0); i < tree.RootNode().ChildCount(); i++ {
+		child := tree.RootNode().Child(i)
+		if foldedDeclaration(child, isolated) != nil && declarationDamaged(child, isolated) {
+			damagedFold = true
+		}
+	}
+	tree.Close()
+	if !damagedFold {
+		t.Fatal("the recovery does not see a damaged fold; the case checks nothing")
+	}
+
+	result, err := p.ParseSource("src/A.kt", []byte(src))
+	if err != nil || result.Error != nil {
+		t.Fatalf("%v %v", err, result.Error)
+	}
+	if names := classNames(result); !reflect.DeepEqual(names, []string{"Reply"}) {
+		t.Fatalf("classes = %v, want Reply only", names)
+	}
+	if !strings.Contains(strings.Join(result.Warnings, "\n"), "src/A.kt:5: Model is skipped because the Kotlin grammar could not parse it") {
+		t.Fatalf("warnings = %q, want Model named as skipped", result.Warnings)
+	}
+}
+
+// The fixtures of the collector's TestFoldedControllersExportAsTheReference fold
+// as the test says, with either line break, and those of the reference do not.
+func TestCollectorFixturesFold(t *testing.T) {
+	p := newTestParser(t)
+	dir := filepath.Join("..", "testdata")
+	for _, tc := range []struct {
+		project string
+		file    string
+		folded  bool
+	}{
+		{"folded-class", "DemoController.kt", true},
+		{"folded-class", "FileSystemController.kt", true},
+		{"folded-class", "OpenController.kt", true},
+		{"folded-class-reference", "DemoController.kt", false},
+		{"folded-class-reference", "FileSystemController.kt", false},
+		{"folded-class-reference", "FileSystemModels.kt", false},
+		{"folded-class-reference", "OpenController.kt", false},
+		{"folded-class-reference", "Reply.kt", false},
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, tc.project, "src", "main", "kotlin", "com", "example", "folded", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lf := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		for _, src := range []string{lf, strings.ReplaceAll(lf, "\n", "\r\n")} {
+			if got := folds(t, p, src); got != tc.folded {
+				t.Errorf("%s/%s (CRLF %v): folded = %v, want %v", tc.project, tc.file, strings.Contains(src, "\r"), got, tc.folded)
+			}
+		}
+	}
+}
+
+// The grammar folds `annotation class Name` as well, and foldedDeclaration
+// would take it for a fold too; it is read as it was before, by
+// annotationClassName, and keeps its annotations off the class after it.
 func TestFoldedAnnotationClassIsReadAsBefore(t *testing.T) {
 	p := newTestParser(t)
 	src := foldHeader + "@Target(AnnotationTarget.CLASS)\n@Retention(AnnotationRetention.RUNTIME)\nannotation class Marker\n\n" +

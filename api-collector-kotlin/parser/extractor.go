@@ -24,10 +24,16 @@ func extractFile(root *tree_sitter.Node, source []byte, filePath string, result 
 			filePath, node.StartPosition().Row+1, name))
 	}
 
+	// readUpTo is where the text a folded declaration was read with ends: it
+	// can take in the declaration after it, which is not read again.
+	readUpTo := 0
 	var visit func(node *tree_sitter.Node)
 	visit = func(node *tree_sitter.Node) {
 		for i := uint(0); i < node.ChildCount(); i++ {
 			child := node.Child(i)
+			if int(child.StartByte()) < readUpTo {
+				continue
+			}
 			switch child.Kind() {
 			case "ERROR":
 				// The grammar folded a declaration into an error. An annotation
@@ -108,7 +114,12 @@ func extractFile(root *tree_sitter.Node, source []byte, filePath string, result 
 					if result.Error != nil {
 						return
 					}
-					readFoldedDeclaration(child, decl, source, packageName, filePath, imports, result)
+					if skipDamaged && declarationDamaged(child, source) {
+						result.Warnings = append(result.Warnings, fmt.Sprintf("%s:%d: %s is skipped because the Kotlin grammar could not parse it",
+							filePath, child.StartPosition().Row+1, foldedName(decl.Utf8Text(source))))
+						continue
+					}
+					readUpTo = readFoldedDeclaration(child, decl, source, filePath, result)
 					continue
 				}
 				// A declaration can be wrapped in annotation expressions at
