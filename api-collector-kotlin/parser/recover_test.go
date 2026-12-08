@@ -3,6 +3,7 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -99,10 +100,41 @@ func TestDeclaresController(t *testing.T) {
 		{"@RestController annotation", true},
 		{"@RestController @Mark(annotation class A", true},
 		{"@Wrap(@RestController) annotation class A", true},
+		// Nor is an annotation the scan does not read, such as a list, though
+		// what follows it is an annotation class: the run fails rather than
+		// drop endpoints.
+		{"@RestController @[Retention(AnnotationRetention.RUNTIME)] annotation class A", true},
+		{"@RestController @field:[Mark] annotation class A", true},
 	} {
 		if got := declaresController([]byte(tc.in)); got != tc.want {
 			t.Errorf("declaresController(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestForEachAnnotationGivesPositionsInTheWholeSource(t *testing.T) {
+	// Annotations nested in arguments are visited with the positions of their
+	// argument list and of their end in the source the scan was given, not in
+	// the arguments they are nested in.
+	src := `@A(x = @B(1), y = [@C]) val v = @D("d") f(@E)`
+	type visit struct{ name, args, upTo string }
+	var got []visit
+	forEachAnnotation([]byte(src), func(name string, args, end int) {
+		v := visit{name: name, upTo: src[:end]}
+		if args >= 0 {
+			v.args = src[args:end]
+		}
+		got = append(got, v)
+	})
+	want := []visit{
+		{"A", `(x = @B(1), y = [@C])`, `@A(x = @B(1), y = [@C])`},
+		{"B", `(1)`, `@A(x = @B(1)`},
+		{"C", ``, `@A(x = @B(1), y = [@C`},
+		{"D", `("d")`, `@A(x = @B(1), y = [@C]) val v = @D("d")`},
+		{"E", ``, `@A(x = @B(1), y = [@C]) val v = @D("d") f(@E`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got  %q\n want %q", got, want)
 	}
 }
 
