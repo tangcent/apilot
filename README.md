@@ -297,7 +297,14 @@ lookup, and the types after it are not looked up and are reported as unresolved.
 
 Whenever a type may come from a version other than the project's, a warning
 says why: the tree could not be resolved, or the version it names is not
-indexed (from 1.3.0: its jar is not in the local repository). Types the
+indexed (from 1.3.0: its jar is not in the local repository). From 1.3.0,
+types read from another version of a dependency the resolved tree names are
+reported by dependency: the version the project uses, the version they were
+read from, and what to run to download the jars (reload the project in the IDE,
+or `mvn -DskipTests compile` in the project, which also reads its own modules,
+where `mvn dependency:resolve` fails on a module not installed yet). The list
+of unresolved types then ends with the same advice, since a type of a
+dependency of which no version is on disk is unresolved. Other types the
 indexer reports reading from another version are listed with the version each
 was read from, and a lookup that fails is listed with the reason. Up to maven-indexer-cli 1.2.1, the indexer pins only the classes
 of the first artifact of the tree it has indexed, which is often the project

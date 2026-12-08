@@ -153,15 +153,20 @@ func Run(cfg Config) error {
 	// Dependency-based type resolution silently does nothing when its
 	// prerequisites are missing; surface whether it ran so an export full of
 	// opaque types can be triaged.
+	download := ""
 	if reporter, ok := c.(collector.DependencyResolutionReporter); ok {
-		reportDependencyResolution(os.Stderr, reporter.DependencyResolution())
+		dr := reporter.DependencyResolution()
+		reportDependencyResolution(os.Stderr, dr)
+		if dr.State == collector.DependencyResolutionActive {
+			download = dr.Download
+		}
 	}
 
 	// A resolver that cannot expand a type returns an opaque single-value model
 	// that looks exactly like a resolved primitive. Report those types so a
 	// "missing fields" export can be triaged instead of guessed at.
 	if reporter, ok := c.(collector.UnresolvedReporter); ok {
-		reportUnresolved(os.Stderr, reporter.Unresolved())
+		reportUnresolved(os.Stderr, reporter.Unresolved(), download)
 	}
 
 	// A collector that had to leave part of a document unexpanded says so
@@ -281,8 +286,10 @@ func emptyCollectionError(collectorName, path string, collected int) error {
 
 // reportUnresolved writes a summary of types the collector could not resolve.
 // Output goes to a side channel (stderr) so exported documents stay byte-stable,
-// and it never affects the exit code.
-func reportUnresolved(w io.Writer, counts map[string]int) {
+// and it never affects the exit code. download, when set, says how to put the
+// jars of the project's dependencies on disk: a type of a dependency whose jar
+// is not there, in any version, is one of these.
+func reportUnresolved(w io.Writer, counts map[string]int, download string) {
 	if len(counts) == 0 {
 		return
 	}
@@ -298,7 +305,7 @@ func reportUnresolved(w io.Writer, counts map[string]int) {
 		return names[i] < names[j]
 	})
 
-	fmt.Fprintf(w, "warning: %d types could not be resolved\n", len(counts))
+	fmt.Fprintf(w, "warning: %s could not be resolved\n", countOf(len(counts), "type", "types"))
 	for _, name := range names {
 		unit := "occurrences"
 		if counts[name] == 1 {
@@ -306,6 +313,31 @@ func reportUnresolved(w io.Writer, counts map[string]int) {
 		}
 		fmt.Fprintf(w, "  %-20s %d %s\n", name, counts[name], unit)
 	}
+	if download != "" {
+		fmt.Fprintf(w, "  Some may be types of dependencies whose jars are not in the local repository: to read them, %s, and export again.\n", download)
+	}
+}
+
+// countOf writes n with the singular or plural noun.
+func countOf(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+// standInTypes shows at most three of a dependency's types by their simple
+// names, which tell them apart within one dependency, and how many more.
+func standInTypes(types []string) string {
+	const shown = 3
+	names := make([]string, 0, shown)
+	for _, t := range types[:min(shown, len(types))] {
+		names = append(names, t[strings.LastIndex(t, ".")+1:])
+	}
+	if len(types) <= shown {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names, ", "), len(types)-shown)
 }
 
 // reportWarnings writes the diagnostics a collector raised while producing the
@@ -346,6 +378,25 @@ func reportDependencyResolution(w io.Writer, dr collector.DependencyResolution) 
 				subject = "lookup"
 			}
 			fmt.Fprintf(w, "warning: %d dependency type %s failed: %s\n", n, subject, strings.Join(dr.Failed, "; "))
+		}
+		if len(dr.StandIns) > 0 {
+			types := 0
+			for _, s := range dr.StandIns {
+				types += len(s.Types)
+			}
+			verb := "were"
+			if types == 1 {
+				verb = "was"
+			}
+			fmt.Fprintf(w, "warning: %s %s read from other versions of %s, because the jar of the version the project uses is not in the local repository:\n",
+				countOf(types, "dependency type", "dependency types"), verb, countOf(len(dr.StandIns), "dependency", "dependencies"))
+			for _, s := range dr.StandIns {
+				fmt.Fprintf(w, "  %s %s, read from %s: %s (%s)\n", s.Artifact, s.Version, s.ReadFrom,
+					countOf(len(s.Types), "type", "types"), standInTypes(s.Types))
+			}
+			if dr.Download != "" {
+				fmt.Fprintf(w, "  To read the project's versions, %s, and export again.\n", dr.Download)
+			}
 		}
 		if n := len(dr.Unpinned); n > 0 {
 			subject := "types were"

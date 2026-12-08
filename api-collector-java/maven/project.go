@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -171,6 +172,20 @@ func PinsProjectVersions(version string) bool {
 	return major > 1 || major == 1 && minor >= 2
 }
 
+// ReadsTreeJars reports whether a CLI version reads the classes of a project's
+// dependency tree from the jars in the local repositories, which it does from
+// 1.3.0: a class it reads from a version other than the one the tree names is
+// then one whose jar of that version is not on disk. An older CLI reads them
+// from its index, and a version that cannot be read is not taken for a newer
+// one.
+func ReadsTreeJars(version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(version, "v"), "%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 1 || major == 1 && minor >= 3
+}
+
 // ProjectContext is the indexer's view of a project's dependencies, from
 // `maven-indexer-cli project-context`.
 type ProjectContext struct {
@@ -186,6 +201,10 @@ type ProjectContext struct {
 	Resolved int
 	// ResolveError tells why the resolved view is missing, when it failed.
 	ResolveError string
+	// Versions names, for each dependency of the resolved view by
+	// groupId:artifactId, the versions it lists, usually one. Empty when the
+	// tree is not resolved.
+	Versions map[string][]string
 }
 
 // HasDependencies reports whether the indexer knows any dependency of the
@@ -258,6 +277,23 @@ func queryProjectContext(run runner, projectPath string) (ProjectContext, error)
 	}
 	if raw.Resolved != nil {
 		ctx.Resolved = len(raw.Resolved.Coordinates)
+		for _, entry := range raw.Resolved.Coordinates {
+			var dep struct {
+				GroupID    string `json:"groupId"`
+				ArtifactID string `json:"artifactId"`
+				Version    string `json:"version"`
+			}
+			if json.Unmarshal(entry, &dep) != nil || dep.GroupID == "" || dep.ArtifactID == "" || dep.Version == "" {
+				continue
+			}
+			if ctx.Versions == nil {
+				ctx.Versions = map[string][]string{}
+			}
+			key := dep.GroupID + ":" + dep.ArtifactID
+			if !slices.Contains(ctx.Versions[key], dep.Version) {
+				ctx.Versions[key] = append(ctx.Versions[key], dep.Version)
+			}
+		}
 	}
 	return ctx, nil
 }

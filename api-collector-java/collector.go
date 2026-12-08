@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 
 	collector "github.com/tangcent/apilot/api-collector"
@@ -379,6 +382,13 @@ type Dependencies struct {
 	// session is the indexer process the resolver reads through, when it reads
 	// through one that Close has to end.
 	session indexerSession
+	// treeVersions holds the versions the project's resolved tree names, by
+	// groupId:artifactId, when the indexer reads the classes of the tree from
+	// the jars on disk; a class read from another version of one of them was
+	// then read from a stand-in for a jar that is not there.
+	treeVersions map[string][]string
+	// download says how to put the project's dependency jars on disk.
+	download string
 }
 
 // NewDependencies returns the active dependency resolution that reads classes
@@ -462,7 +472,8 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 	}
 
 	// A CLI older than 1.2.0 has neither project-context nor explore.
-	if version, err := mavenVersion(); err == nil && !maven.PinsProjectVersions(version) {
+	version, versionErr := mavenVersion()
+	if versionErr == nil && !maven.PinsProjectVersions(version) {
 		deps := active(fmt.Sprintf("%s %s reads each type from the version the index holds; 1.2.0 or later pins types to the versions the project uses",
 			maven.ToolName, version), nil)
 		if deps.resolver != nil {
@@ -494,8 +505,26 @@ func SetupDependencies(sourceDir string, noDeps bool) *Dependencies {
 	deps := active(detail, session)
 	if deps.resolver != nil {
 		deps.resolver.SetProjectPath(sourceDir)
+		if versionErr == nil && maven.ReadsTreeJars(version) && project.Tree == "resolved" {
+			deps.treeVersions = project.Versions
+			deps.download = downloadGuidance(project.Kind, sourceDir)
+		}
 	}
 	return deps
+}
+
+// downloadGuidance says how to put the jars of the dependencies of the project
+// in sourceDir on disk, for the build the indexer found there. A Maven build
+// compiles: `mvn dependency:resolve` fails on a module that depends on another
+// module of the build not yet installed, which compiling reads from the build.
+func downloadGuidance(kind, sourceDir string) string {
+	switch kind {
+	case "maven":
+		return fmt.Sprintf("reload the project in the IDE, or run `mvn -DskipTests compile` in %s", sourceDir)
+	case "gradle":
+		return fmt.Sprintf("reload the project in the IDE, or run `gradle classes` in %s", sourceDir)
+	}
+	return ""
 }
 
 // unpinnedTreeDetail explains why versions may not follow the project when its
@@ -517,10 +546,52 @@ func (d *Dependencies) Resolution() collector.DependencyResolution {
 	res := d.resolution
 	if d.resolver != nil {
 		res.ResolvedTypes = d.resolver.ResolvedCount()
-		res.Unpinned = d.resolver.Unpinned()
+		res.Unpinned, res.StandIns = d.standIns(d.resolver.UnpinnedArtifacts())
 		res.Failed = d.resolver.Failed()
+		res.Download = d.download
 	}
 	return res
+}
+
+// standIns sorts the classes read from a version other than the project's
+// (class to groupId:artifactId:version) into the dependencies whose jar of the
+// project's version is not on disk, by dependency, and the rest, as Unpinned
+// lists them: a class of an artifact the tree does not name, or one read by a
+// CLI that reads from its index.
+func (d *Dependencies) standIns(unpinned map[string]string) ([]string, []collector.DependencyStandIn) {
+	rest := make([]string, 0, len(unpinned))
+	byJar := map[string]*collector.DependencyStandIn{}
+	for class, artifact := range unpinned {
+		parts := strings.Split(artifact, ":")
+		if len(parts) == 3 {
+			key := parts[0] + ":" + parts[1]
+			if versions := d.treeVersions[key]; len(versions) > 0 && !slices.Contains(versions, parts[2]) {
+				id := key + ":" + parts[2]
+				if byJar[id] == nil {
+					byJar[id] = &collector.DependencyStandIn{Artifact: key, Version: strings.Join(versions, ", "), ReadFrom: parts[2]}
+				}
+				byJar[id].Types = append(byJar[id].Types, class)
+				continue
+			}
+		}
+		rest = append(rest, fmt.Sprintf("%s (%s)", class, artifact))
+	}
+	sort.Strings(rest)
+	standIns := make([]collector.DependencyStandIn, 0, len(byJar))
+	for _, s := range byJar {
+		sort.Strings(s.Types)
+		standIns = append(standIns, *s)
+	}
+	sort.Slice(standIns, func(i, j int) bool {
+		if len(standIns[i].Types) != len(standIns[j].Types) {
+			return len(standIns[i].Types) > len(standIns[j].Types)
+		}
+		return standIns[i].Artifact+":"+standIns[i].ReadFrom < standIns[j].Artifact+":"+standIns[j].ReadFrom
+	})
+	if len(standIns) == 0 {
+		standIns = nil
+	}
+	return rest, standIns
 }
 
 // Resolver returns the class resolver, or nil when resolution does not run.

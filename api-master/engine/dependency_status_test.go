@@ -67,6 +67,67 @@ func TestReportDependencyResolution_ActiveWarnsAboutVersions(t *testing.T) {
 	}
 }
 
+// Types read from another version because the jar of the project's version is
+// not on disk are reported by dependency, with what to do; the other types not
+// read from the project's version are listed as before.
+func TestReportDependencyResolution_StandInsByDependency(t *testing.T) {
+	var buf bytes.Buffer
+
+	reportDependencyResolution(&buf, collector.DependencyResolution{
+		State:         collector.DependencyResolutionActive,
+		ResolvedTypes: 9,
+		StandIns: []collector.DependencyStandIn{
+			{Artifact: "com.example:big", Version: "2.0.0-SNAPSHOT", ReadFrom: "1.9.0", Types: []string{"a.A", "a.B", "a.C", "a.D", "a.E"}},
+			{Artifact: "com.example:small", Version: "3.1", ReadFrom: "3.0", Types: []string{"s.S"}},
+		},
+		Unpinned: []string{"x.X (com.other:x:1.0)"},
+		Download: "reload the project in the IDE, or run `mvn -DskipTests compile` in /p",
+	})
+
+	want := "info: resolved 9 types from dependencies\n" +
+		"warning: 6 dependency types were read from other versions of 2 dependencies, because the jar of the version the project uses is not in the local repository:\n" +
+		"  com.example:big 2.0.0-SNAPSHOT, read from 1.9.0: 5 types (A, B, C and 2 more)\n" +
+		"  com.example:small 3.1, read from 3.0: 1 type (S)\n" +
+		"  To read the project's versions, reload the project in the IDE, or run `mvn -DskipTests compile` in /p, and export again.\n" +
+		"warning: 1 dependency type was not pinned to the project's version and read from the indexed one: x.X (com.other:x:1.0)\n"
+	if buf.String() != want {
+		t.Errorf("reportDependencyResolution output:\n%s\nwant:\n%s", buf.String(), want)
+	}
+}
+
+func TestReportDependencyResolution_OneStandIn(t *testing.T) {
+	var buf bytes.Buffer
+
+	reportDependencyResolution(&buf, collector.DependencyResolution{
+		State:         collector.DependencyResolutionActive,
+		ResolvedTypes: 1,
+		StandIns:      []collector.DependencyStandIn{{Artifact: "g:a", Version: "2", ReadFrom: "1", Types: []string{"p.T", "p.U", "p.V"}}},
+	})
+
+	// Without a known build, no remedy is made up.
+	want := "info: resolved 1 type from dependencies\n" +
+		"warning: 3 dependency types were read from other versions of 1 dependency, because the jar of the version the project uses is not in the local repository:\n" +
+		"  g:a 2, read from 1: 3 types (T, U, V)\n"
+	if buf.String() != want {
+		t.Errorf("reportDependencyResolution output:\n%s\nwant:\n%s", buf.String(), want)
+	}
+}
+
+func TestReportDependencyResolution_OneStandInType(t *testing.T) {
+	var buf bytes.Buffer
+
+	reportDependencyResolution(&buf, collector.DependencyResolution{
+		State:    collector.DependencyResolutionActive,
+		StandIns: []collector.DependencyStandIn{{Artifact: "g:a", Version: "2", ReadFrom: "1", Types: []string{"p.T"}}},
+	})
+
+	want := "warning: 1 dependency type was read from other versions of 1 dependency, because the jar of the version the project uses is not in the local repository:\n" +
+		"  g:a 2, read from 1: 1 type (T)\n"
+	if buf.String() != want {
+		t.Errorf("reportDependencyResolution output:\n%s\nwant:\n%s", buf.String(), want)
+	}
+}
+
 func TestReportDependencyResolution_ActiveVersionDetailNeedsResolvedTypes(t *testing.T) {
 	var buf bytes.Buffer
 
