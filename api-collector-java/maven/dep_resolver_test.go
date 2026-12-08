@@ -140,6 +140,9 @@ func TestResolveClass_ExploresTheClassPinnedToTheProject(t *testing.T) {
 	if got := r.Unpinned(); len(got) != 0 {
 		t.Errorf("a pinned class is not reported: %v", got)
 	}
+	if got := r.UnpinnedArtifacts(); len(got) != 0 {
+		t.Errorf("UnpinnedArtifacts = %v, want none for a pinned class", got)
+	}
 
 	// The answer is cached.
 	r.ResolveClass("com.example.lib.Page")
@@ -179,6 +182,17 @@ func TestResolveClass_ReportsAClassTheIndexerCouldNotPin(t *testing.T) {
 	if got := r.Unpinned(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unpinned = %v, want %v", got, want)
 	}
+	wantArtifacts := map[string]string{"com.example.lib.Page": "com.example:lib:1.0.0"}
+	got := r.UnpinnedArtifacts()
+	if !reflect.DeepEqual(got, wantArtifacts) {
+		t.Errorf("UnpinnedArtifacts = %v, want %v", got, wantArtifacts)
+	}
+	// The map is the caller's own: changing it changes nothing the resolver keeps.
+	got["com.example.lib.Page"] = "changed"
+	got["com.example.lib.Other"] = "added"
+	if again := r.UnpinnedArtifacts(); !reflect.DeepEqual(again, wantArtifacts) {
+		t.Errorf("UnpinnedArtifacts after the caller changed its map = %v, want %v", again, wantArtifacts)
+	}
 }
 
 func TestResolveClass_WithoutAProjectTreeNothingIsListedAsUnpinned(t *testing.T) {
@@ -192,6 +206,9 @@ func TestResolveClass_WithoutAProjectTreeNothingIsListedAsUnpinned(t *testing.T)
 	}
 	if got := r.Unpinned(); len(got) != 0 {
 		t.Errorf("Unpinned = %v, want none", got)
+	}
+	if got := r.UnpinnedArtifacts(); len(got) != 0 {
+		t.Errorf("UnpinnedArtifacts = %v, want none", got)
 	}
 }
 
