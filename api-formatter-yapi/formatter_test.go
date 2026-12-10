@@ -19,6 +19,7 @@ type fakeYapi struct {
 	mu         sync.Mutex
 	token      string
 	name       string // the project's name; none is given when empty
+	noProject  bool   // answer /api/project/get with no project in it
 	categories map[string]int64
 	existing   map[string]int64 // "METHOD path" -> id
 	nextID     int64
@@ -50,6 +51,10 @@ func (f *fakeYapi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/api/project/get":
+		if f.noProject {
+			reply(map[string]any{})
+			return
+		}
 		project := map[string]any{"_id": 7}
 		if f.name != "" {
 			project["name"] = f.name
@@ -224,6 +229,22 @@ func TestFormatRejectsBadToken(t *testing.T) {
 		formatter.FormatOptions{Params: json.RawMessage(`{"server":"` + server.URL + `","token":"wrong"}`)})
 	if err == nil || !strings.Contains(err.Error(), "/api/project/get") {
 		t.Fatalf("expected the token check to fail, got %v", err)
+	}
+}
+
+// A YApi that accepts the token but answers with no project saves nothing.
+func TestFormatRejectsAnAnswerWithoutAProject(t *testing.T) {
+	yapi := &fakeYapi{token: "secret", noProject: true, categories: map[string]int64{}, existing: map[string]int64{}}
+	server := httptest.NewServer(yapi)
+	defer server.Close()
+	f := &YapiFormatter{client: server.Client()}
+	_, err := f.Format([]model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}},
+		formatter.FormatOptions{Params: json.RawMessage(`{"server":"` + server.URL + `","token":"secret"}`)})
+	if err == nil || !strings.Contains(err.Error(), "the token does not name a project") {
+		t.Fatalf("expected the project check to fail, got %v", err)
+	}
+	if len(yapi.saved) != 0 {
+		t.Errorf("saved %v without a project", yapi.saved)
 	}
 }
 
