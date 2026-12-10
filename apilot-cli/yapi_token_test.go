@@ -264,3 +264,42 @@ func TestYapiExportWithoutTokenNamesTheSetting(t *testing.T) {
 		t.Errorf("stderr does not name the setting:\n%s", stderr)
 	}
 }
+
+// Without a server, the export prints the YApi import document and says that
+// nothing was saved, with the command of each missing setting.
+func TestYapiExportWithoutServerNamesTheSetting(t *testing.T) {
+	billing := writeNamedProject(t, "billing-service", "billing")
+	for _, tc := range []struct {
+		name     string
+		settings map[string]string
+		want     []string
+		absent   []string
+	}{
+		{"the project's token", map[string]string{"yapi.token.billing-service": "billing-token"},
+			[]string{"no YApi server is set", "apilot set yapi.server <url>"}, []string{"apilot set yapi.token"}},
+		{"no settings", map[string]string{},
+			[]string{"neither a YApi server nor a token", "apilot set yapi.server <url>", "apilot set yapi.token.billing-service <token>"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useSettings(t, tc.settings)
+			stdout, stderr, exitCode := runCLISeparate("export", billing, "--formatter", "yapi", "--no-deps")
+			if exitCode != 0 {
+				t.Fatalf("exit code %d, stderr: %s", exitCode, stderr)
+			}
+			var doc []map[string]any
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil || len(doc) != 1 {
+				t.Fatalf("not an import document: %v\n%s", err, stdout)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr lacks %q:\n%s", want, stderr)
+				}
+			}
+			for _, unwanted := range tc.absent {
+				if strings.Contains(stderr, unwanted) {
+					t.Errorf("stderr names %q:\n%s", unwanted, stderr)
+				}
+			}
+		})
+	}
+}

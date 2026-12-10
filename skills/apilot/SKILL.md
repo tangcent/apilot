@@ -357,7 +357,7 @@ apilot set yapi.token.order-service <token of the order service's YApi project>
 apilot export ./order-service --formatter yapi
 ```
 
-`yapi.token` is the token of every project that has none of its own; a `token` in `--params` overrides both. A project documented on another YApi server has its server saved the same way, `apilot set yapi.server.<project> <url>`, and needs its own `yapi.token.<project>`, since `yapi.token` is not sent to a project's own server; `yapi.server` is the server of every project without one, and a `server` in `--params` overrides both. When stderr warns that there is no YApi token for this project, the export printed YApi import JSON instead of saving: ask the user for the token of the YApi project the endpoints go to, and save it with the `apilot set yapi.token.<project>` command the warning names.
+`yapi.token` is the token of every project that has none of its own; a `token` in `--params` overrides both. A project documented on another YApi server has its server saved the same way, `apilot set yapi.server.<project> <url>`, and needs its own `yapi.token.<project>`, since `yapi.token` is not sent to a project's own server; `yapi.server` is the server of every project without one, and a `server` in `--params` overrides both. When stderr warns that no YApi server is set, or that there is no YApi token for this project, the export printed YApi import JSON instead of saving: ask the user for what the warning names (the YApi server's URL, the token of the YApi project the endpoints go to, or both), and save each with the `apilot set` command the warning names.
 
 ### Quick API reference with cURL
 

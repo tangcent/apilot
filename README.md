@@ -557,9 +557,9 @@ apilot set yapi.token.billing-service <token of the billing service's project on
 ```
 
 Without a server or without a token it prints the interfaces in the JSON that
-YApi's data import accepts. When a server is set but the exported project has
-no token, a warning also names the setting that holds the project's token,
-with the `apilot set` command to set it. Settings are kept in `settings.json`
+YApi's data import accepts, and a warning says that nothing was saved, with
+the `apilot set` command of each setting that is missing: `yapi.server`, the
+project's token, or both. Settings are kept in `settings.json`
 in the configuration directory (`~/.config/apilot`, or `APILOT_CONFIG_DIR`);
 `apilot get yapi.token.<project>` shows a project's token masked.
 

@@ -4,8 +4,8 @@
 // project through YApi's open API and the formatter prints what it created,
 // updated or failed to save. Without a server or without a token it prints the
 // interfaces in the JSON shape YApi's "data import" accepts, so the export can
-// be checked or imported by hand; with a server and no token, a warning names
-// the setting that holds the project's token.
+// be checked or imported by hand, and a warning names the settings that are
+// missing to save it.
 package yapi
 
 import (
@@ -45,8 +45,8 @@ type Params struct {
 // YapiFormatter exports endpoints to YApi.
 type YapiFormatter struct {
 	client *http.Client
-	// warnings receives what the export cannot do as asked, such as a server
-	// without a token to save to it.
+	// warnings receives what the export cannot do as asked, such as saving
+	// without a server or a token to save with.
 	warnings io.Writer
 }
 
@@ -94,9 +94,10 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 	if server == "" {
 		server = serverURL(setting(opts, "yapi.server"))
 	}
-	token := firstNonEmpty(p.Token, setting(opts, projectKey("yapi.token", p.ProjectName)))
+	// A token is trimmed like a server, so one of only spaces counts as unset.
+	token := firstNonEmpty(strings.TrimSpace(p.Token), strings.TrimSpace(setting(opts, projectKey("yapi.token", p.ProjectName))))
 	if token == "" && !ownServer {
-		token = setting(opts, "yapi.token")
+		token = strings.TrimSpace(setting(opts, "yapi.token"))
 	}
 
 	rules, err := LoadRules(p.SourceDir, p.Rules, HTTPFetcher(f.client))
@@ -110,10 +111,8 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 	}
 
 	if server == "" || token == "" {
-		if server != "" && f.warnings != nil {
-			fmt.Fprintf(f.warnings, "warning: no YApi token for this project, so the endpoints are printed as YApi import JSON instead of saved to %s; "+
-				"copy the token of its YApi project (project settings, token) and run: apilot set %s <token>\n",
-				server, commandArg(projectKey("yapi.token", p.ProjectName)))
+		if f.warnings != nil {
+			fmt.Fprintln(f.warnings, missingSettingWarning(server, token, p.ProjectName))
 		}
 		return json.MarshalIndent(importDocument(interfaces), "", "  ")
 	}
@@ -136,6 +135,25 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 		return nil, errors.New(msg.String())
 	}
 	return json.MarshalIndent(result, "", "  ")
+}
+
+// missingSettingWarning says why an export printed the import document instead
+// of saving it: the server or the project's token is not set, or neither is.
+// It names the apilot set command of each missing setting, so the next export
+// can save.
+func missingSettingWarning(server, token, project string) string {
+	setToken := "copy the token of its YApi project (project settings, token) and run: apilot set " +
+		commandArg(projectKey("yapi.token", project)) + " <token>"
+	const notSaved = "so the endpoints are printed as YApi import JSON instead of saved to "
+	switch {
+	case server != "":
+		return "warning: no YApi token for this project, " + notSaved + server + "; " + setToken
+	case token != "":
+		return "warning: no YApi server is set, " + notSaved + "YApi; to save them, run: apilot set yapi.server <url>"
+	default:
+		return "warning: neither a YApi server nor a token for this project is set, " + notSaved +
+			"YApi; to save them, run: apilot set yapi.server <url>, then " + setToken
+	}
 }
 
 // category is one entry of YApi's import format: a category and its
