@@ -516,8 +516,9 @@ terminates as a `ref` node instead of expanding forever.
 ### YApi
 
 `--formatter yapi` saves the endpoints to a [YApi](https://github.com/YMFE/yapi)
-project when it knows the server and the project's token, and prints what it
-created, updated or failed to save:
+project when it knows the server and the project's token, and prints the
+project it saved to, by its id (`project`) and, when YApi gives one, its name
+(`projectName`), and what it created, updated or failed to save:
 
 ```bash
 apilot set yapi.server https://yapi.example.com
@@ -557,9 +558,9 @@ apilot set yapi.token.billing-service <token of the billing service's project on
 ```
 
 Without a server or without a token it prints the interfaces in the JSON that
-YApi's data import accepts. When a server is set but the exported project has
-no token, a warning also names the setting that holds the project's token,
-with the `apilot set` command to set it. Settings are kept in `settings.json`
+YApi's data import accepts, and a warning says that nothing was saved, with
+the `apilot set` command of each setting that is missing: `yapi.server`, the
+project's token, or both. Settings are kept in `settings.json`
 in the configuration directory (`~/.config/apilot`, or `APILOT_CONFIG_DIR`);
 `apilot get yapi.token.<project>` shows a project's token masked.
 

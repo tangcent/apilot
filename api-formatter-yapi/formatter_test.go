@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,8 @@ import (
 type fakeYapi struct {
 	mu         sync.Mutex
 	token      string
+	name       string // the project's name; none is given when empty
+	noProject  bool   // answer /api/project/get with no project in it
 	categories map[string]int64
 	existing   map[string]int64 // "METHOD path" -> id
 	nextID     int64
@@ -48,7 +51,15 @@ func (f *fakeYapi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/api/project/get":
-		reply(map[string]any{"_id": 7})
+		if f.noProject {
+			reply(map[string]any{})
+			return
+		}
+		project := map[string]any{"_id": 7}
+		if f.name != "" {
+			project["name"] = f.name
+		}
+		reply(project)
 	case "/api/interface/getCatMenu":
 		var cats []map[string]any
 		for name, id := range f.categories {
@@ -158,6 +169,58 @@ func TestFormatReportsFailedSaves(t *testing.T) {
 	}
 }
 
+// The result names the project by its id and by the name YApi gives it, and so
+// does the error of an export that saved only some endpoints; without a name
+// from YApi, the id alone names it.
+func TestFormatNamesTheProject(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project string
+		label   string
+	}{
+		{"a name", "Order service", `YApi project 7 "Order service" (`},
+		{"a name in Chinese", "订单服务", `YApi project 7 "订单服务" (`},
+		{"a name with quotes", `Orders "v2"`, `YApi project 7 "Orders \"v2\"" (`},
+		{"no name", "", "YApi project 7 ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yapi := &fakeYapi{token: "secret", name: tc.project, categories: map[string]int64{}, existing: map[string]int64{}}
+			server := httptest.NewServer(yapi)
+			defer server.Close()
+			f := &YapiFormatter{client: server.Client()}
+			opts := formatter.FormatOptions{Params: json.RawMessage(`{"server":"` + server.URL + `","token":"secret"}`)}
+
+			out, err := f.Format([]model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}}, opts)
+			if err != nil {
+				t.Fatalf("Format: %v", err)
+			}
+			var res map[string]any
+			if err := json.Unmarshal(out, &res); err != nil {
+				t.Fatalf("result is not JSON: %v\n%s", err, out)
+			}
+			if res["project"] != float64(7) {
+				t.Errorf("project = %v, want 7", res["project"])
+			}
+			name, ok := res["projectName"]
+			if tc.project == "" && ok {
+				t.Errorf("a project YApi gives no name for has projectName %v", name)
+			}
+			if tc.project != "" && name != tc.project {
+				t.Errorf("projectName = %v, want %q", name, tc.project)
+			}
+
+			yapi.failPath = "/ping"
+			_, err = f.Format([]model.ApiEndpoint{
+				{Name: "ping", Path: "/ping", Method: "GET"},
+				{Name: "pong", Path: "/pong", Method: "GET"},
+			}, opts)
+			if err == nil || !strings.Contains(err.Error(), tc.label) {
+				t.Errorf("partial-failure error %v does not name the project as %s", err, tc.label)
+			}
+		})
+	}
+}
+
 func TestFormatRejectsBadToken(t *testing.T) {
 	server := httptest.NewServer(&fakeYapi{token: "secret"})
 	defer server.Close()
@@ -169,8 +232,29 @@ func TestFormatRejectsBadToken(t *testing.T) {
 	}
 }
 
+// A YApi that accepts the token but answers with no project saves nothing.
+func TestFormatRejectsAnAnswerWithoutAProject(t *testing.T) {
+	yapi := &fakeYapi{token: "secret", noProject: true, categories: map[string]int64{}, existing: map[string]int64{}}
+	server := httptest.NewServer(yapi)
+	defer server.Close()
+	f := &YapiFormatter{client: server.Client()}
+	_, err := f.Format([]model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}},
+		formatter.FormatOptions{Params: json.RawMessage(`{"server":"` + server.URL + `","token":"secret"}`)})
+	if err == nil || !strings.Contains(err.Error(), "the token does not name a project") {
+		t.Fatalf("expected the project check to fail, got %v", err)
+	}
+	if len(yapi.saved) != 0 {
+		t.Errorf("saved %v without a project", yapi.saved)
+	}
+}
+
 func TestFormatWithoutServerPrintsImportDocument(t *testing.T) {
-	f := New()
+	f := New().(*YapiFormatter)
+	if f.warnings != os.Stderr {
+		t.Errorf("New must warn on stderr, warns on %v", f.warnings)
+	}
+	var warnings strings.Builder
+	f.warnings = &warnings
 	out, err := f.Format([]model.ApiEndpoint{
 		orderEndpoint(),
 		{Name: "list", Folder: "OrderController", FolderDescription: "Order management.", Path: "/orders", Method: "GET"},
@@ -192,6 +276,9 @@ func TestFormatWithoutServerPrintsImportDocument(t *testing.T) {
 	if _, ok := doc[0].List[0]["token"]; ok {
 		t.Errorf("an import document carries no token: %v", doc[0].List[0])
 	}
+	if !strings.Contains(warnings.String(), "apilot set yapi.server <url>") {
+		t.Errorf("an export without settings does not say how to save it: %q", warnings.String())
+	}
 
 	empty, err := f.Format(nil, formatter.FormatOptions{})
 	if err != nil || strings.TrimSpace(string(empty)) != "[]" {
@@ -200,11 +287,14 @@ func TestFormatWithoutServerPrintsImportDocument(t *testing.T) {
 }
 
 // The token is the one given with --params, else the yapi.token.<project>
-// setting of the exported project, else the yapi.token setting.
+// setting of the exported project, else the yapi.token setting. Each is
+// trimmed, so a token of only spaces counts as unset.
 func TestFormatUsesTheTokenOfTheProject(t *testing.T) {
 	settings := mapSettings{
 		"yapi.token":        "global-token",
 		"yapi.token.orders": "orders-token",
+		"yapi.token.blank":  "   ",
+		"yapi.token.padded": " padded-token\n",
 	}
 	for _, tc := range []struct {
 		name   string
@@ -216,6 +306,10 @@ func TestFormatUsesTheTokenOfTheProject(t *testing.T) {
 		{"an export that names no project", `{}`, "global-token"},
 		{"a token given with --params", `{"projectName":"orders","token":"param-token"}`, "param-token"},
 		{"an empty token in --params", `{"projectName":"orders","token":""}`, "orders-token"},
+		{"a token of spaces in --params", `{"projectName":"orders","token":"  "}`, "orders-token"},
+		{"a token with spaces around it in --params", `{"projectName":"orders","token":" param-token "}`, "param-token"},
+		{"a project whose token is only spaces", `{"projectName":"blank"}`, "global-token"},
+		{"a project whose token has spaces around it", `{"projectName":"padded"}`, "padded-token"},
 		{"a project named like the start of another", `{"projectName":"order"}`, "global-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,33 +413,68 @@ func TestFormatUsesTheServerOfTheProject(t *testing.T) {
 	}
 }
 
-// A server without a token for the exported project prints the import document
-// and says which setting to set; without a server, the document is what was
-// asked for and nothing is said.
-func TestFormatWithoutTokenSaysWhichSettingToSet(t *testing.T) {
+// Without a server or without a token for the exported project, the export
+// prints the import document and one warning that names the command of each
+// missing setting, and of no setting that is there.
+func TestFormatWithoutServerOrTokenSaysWhichSettingToSet(t *testing.T) {
 	ping := []model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}}
+	setServer, setToken := "apilot set yapi.server", "apilot set yapi.token"
+	noServer := []string{"no YApi server is set, so", "instead of saved to YApi;", "run: apilot set yapi.server <url>"}
 	for _, tc := range []struct {
 		name     string
 		params   string
 		settings mapSettings
 		warning  []string
+		absent   []string
 	}{
+		// A server and no token.
 		{"a project", `{"projectName":"billing"}`, mapSettings{"yapi.server": "https://yapi.example.com", "yapi.token.orders": "orders-token"},
-			[]string{"https://yapi.example.com", "apilot set yapi.token.billing <token>"}},
+			[]string{"https://yapi.example.com", "apilot set yapi.token.billing <token>"}, []string{setServer}},
 		{"no project", `{}`, mapSettings{"yapi.server": "https://yapi.example.com"},
-			[]string{"apilot set yapi.token <token>"}},
+			[]string{"apilot set yapi.token <token>"}, []string{setServer}},
 		{"a project whose name has spaces", `{"projectName":"My Proj (v2)"}`, mapSettings{"yapi.server": "https://yapi.example.com"},
-			[]string{`apilot set "yapi.token.My Proj (v2)" <token>`}},
+			[]string{`apilot set "yapi.token.My Proj (v2)" <token>`}, []string{setServer}},
 		{"the server given with --params", `{"server":"https://yapi.example.com","projectName":"billing"}`, mapSettings{},
-			[]string{"apilot set yapi.token.billing <token>"}},
+			[]string{"apilot set yapi.token.billing <token>"}, []string{setServer}},
 		{"the project's own server", `{"projectName":"billing"}`, mapSettings{"yapi.server": "https://yapi.example.com", "yapi.server.billing": "https://yapi-b.example.com"},
-			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
+			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}, []string{setServer}},
 		{"only the project's own server", `{"projectName":"billing"}`, mapSettings{"yapi.server.billing": "https://yapi-b.example.com"},
-			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
+			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}, []string{setServer}},
 		{"the project's own server and only yapi.token", `{"projectName":"billing"}`,
 			mapSettings{"yapi.server": "https://yapi.example.com", "yapi.server.billing": "https://yapi-b.example.com", "yapi.token": "global-token"},
-			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}},
-		{"no server", `{"projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"}, nil},
+			[]string{"saved to https://yapi-b.example.com;", "apilot set yapi.token.billing <token>"}, []string{setServer}},
+		{"a server and a token of spaces in --params", `{"projectName":"billing","token":"  "}`, mapSettings{"yapi.server": "https://yapi.example.com"},
+			[]string{"no YApi token for this project", "apilot set yapi.token.billing <token>"}, []string{setServer}},
+		{"a server and a project token of only spaces", `{"projectName":"billing"}`, mapSettings{"yapi.server": "https://yapi.example.com", "yapi.token.billing": " "},
+			[]string{"no YApi token for this project", "apilot set yapi.token.billing <token>"}, []string{setServer}},
+
+		// A token and no server.
+		{"no server, the project's own token", `{"projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"},
+			noServer, []string{setToken, "neither"}},
+		{"no server, only yapi.token", `{"projectName":"billing"}`, mapSettings{"yapi.token": "global-token"},
+			noServer, []string{setToken, "neither"}},
+		{"no server, a token given with --params", `{"projectName":"billing","token":"param-token"}`, mapSettings{},
+			noServer, []string{setToken, "neither"}},
+		{"a server of only a slash", `{"projectName":"billing"}`, mapSettings{"yapi.server": "/", "yapi.token.billing": "billing-token"},
+			noServer, []string{setToken, "neither"}},
+		{"a server of spaces in --params and none set", `{"server":"  ","projectName":"billing"}`, mapSettings{"yapi.token.billing": "billing-token"},
+			noServer, []string{setToken, "neither"}},
+		{"only another project's server", `{"projectName":"billing"}`, mapSettings{"yapi.server.orders": "https://yapi-b.example.com", "yapi.token.billing": "billing-token"},
+			noServer, []string{setToken, "neither", "yapi-b.example.com"}},
+
+		// Neither.
+		{"neither", `{"projectName":"billing"}`, mapSettings{},
+			[]string{"neither a YApi server nor a token for this project is set,", "run: apilot set yapi.server <url>, then copy the token", "apilot set yapi.token.billing <token>"}, nil},
+		{"neither, only a yapi.token of spaces", `{"projectName":"billing"}`, mapSettings{"yapi.token": "  "},
+			[]string{"neither a YApi server nor a token", "apilot set yapi.server <url>, then", "apilot set yapi.token.billing <token>"}, nil},
+		{"neither, a token of spaces in --params", `{"projectName":"billing","token":"  "}`, mapSettings{},
+			[]string{"neither a YApi server nor a token", "apilot set yapi.server <url>, then", "apilot set yapi.token.billing <token>"}, nil},
+		{"neither, no project", `{}`, mapSettings{},
+			[]string{"apilot set yapi.server <url>, then", "apilot set yapi.token <token>"}, nil},
+		{"neither, a project whose name has spaces", `{"projectName":"My Proj (v2)"}`, mapSettings{},
+			[]string{"apilot set yapi.server <url>, then", `apilot set "yapi.token.My Proj (v2)" <token>`}, nil},
+		{"neither, only another project's token", `{"projectName":"billing"}`, mapSettings{"yapi.token.orders": "orders-token"},
+			[]string{"apilot set yapi.server <url>, then", "apilot set yapi.token.billing <token>"}, []string{"yapi.token.orders"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var warnings strings.Builder
@@ -358,15 +487,18 @@ func TestFormatWithoutTokenSaysWhichSettingToSet(t *testing.T) {
 			if err := json.Unmarshal(out, &doc); err != nil || len(doc) != 1 {
 				t.Fatalf("not an import document: %v\n%s", err, out)
 			}
-			if tc.warning == nil {
-				if warnings.Len() != 0 {
-					t.Errorf("unexpected warning: %s", warnings.String())
-				}
-				return
+			got := warnings.String()
+			if !strings.HasPrefix(got, "warning: ") || strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "\n") {
+				t.Errorf("want one warning line, got %q", got)
 			}
 			for _, want := range tc.warning {
-				if !strings.Contains(warnings.String(), want) {
-					t.Errorf("warning %q lacks %q", warnings.String(), want)
+				if !strings.Contains(got, want) {
+					t.Errorf("warning %q lacks %q", got, want)
+				}
+			}
+			for _, unwanted := range tc.absent {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("warning %q names %q", got, unwanted)
 				}
 			}
 		})
