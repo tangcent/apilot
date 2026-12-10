@@ -71,18 +71,19 @@ func (c *client) post(path string, body any, out any) error {
 	return c.decode(path, resp, out)
 }
 
-// projectID returns the project the token belongs to.
-func (c *client) projectID() (int64, error) {
+// project returns the id and the name of the project the token belongs to.
+func (c *client) project() (int64, string, error) {
 	var project struct {
-		ID int64 `json:"_id"`
+		ID   int64  `json:"_id"`
+		Name string `json:"name"`
 	}
 	if err := c.get("/api/project/get", url.Values{}, &project); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if project.ID == 0 {
-		return 0, fmt.Errorf("/api/project/get: the token does not name a project")
+		return 0, "", fmt.Errorf("/api/project/get: the token does not name a project")
 	}
-	return project.ID, nil
+	return project.ID, project.Name, nil
 }
 
 // categories returns the project's categories by name.
@@ -149,16 +150,28 @@ func (c *client) save(it Interface) error {
 	return c.post("/api/interface/save", it, nil)
 }
 
-// Result reports what an upload did.
+// Result reports what an upload did. It names the project by its id and by the
+// name YApi shows for it, so an export saved with another project's token is
+// seen at once.
 type Result struct {
-	Server   string       `json:"server"`
-	Project  int64        `json:"project"`
-	Created  int          `json:"created"`
-	Updated  int          `json:"updated"`
-	Failed   int          `json:"failed"`
-	Rules    []string     `json:"rules,omitempty"`
-	Warnings []string     `json:"warnings,omitempty"`
-	Items    []ResultItem `json:"items"`
+	Server      string       `json:"server"`
+	Project     int64        `json:"project"`
+	ProjectName string       `json:"projectName,omitempty"`
+	Created     int          `json:"created"`
+	Updated     int          `json:"updated"`
+	Failed      int          `json:"failed"`
+	Rules       []string     `json:"rules,omitempty"`
+	Warnings    []string     `json:"warnings,omitempty"`
+	Items       []ResultItem `json:"items"`
+}
+
+// projectLabel names the project in a message: its id, and its name when
+// YApi gave one.
+func (r *Result) projectLabel() string {
+	if r.ProjectName == "" {
+		return strconv.FormatInt(r.Project, 10)
+	}
+	return strconv.FormatInt(r.Project, 10) + " " + strconv.Quote(r.ProjectName)
 }
 
 // ResultItem reports one interface: created, updated or failed.
@@ -176,7 +189,7 @@ type ResultItem struct {
 // category, as YApi's save does; any other is created. Missing categories are
 // created by name.
 func upload(c *client, interfaces []Interface) (*Result, error) {
-	projectID, err := c.projectID()
+	projectID, projectName, err := c.project()
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +202,7 @@ func upload(c *client, interfaces []Interface) (*Result, error) {
 		return nil, err
 	}
 
-	res := &Result{Server: c.server, Project: projectID, Items: []ResultItem{}}
+	res := &Result{Server: c.server, Project: projectID, ProjectName: projectName, Items: []ResultItem{}}
 	for _, it := range interfaces {
 		item := ResultItem{Method: strings.ToUpper(it.Method), Path: it.Path, Title: it.Title, Category: it.category}
 		catID, ok := cats[it.category]

@@ -18,6 +18,7 @@ import (
 type fakeYapi struct {
 	mu         sync.Mutex
 	token      string
+	name       string // the project's name; none is given when empty
 	categories map[string]int64
 	existing   map[string]int64 // "METHOD path" -> id
 	nextID     int64
@@ -49,7 +50,11 @@ func (f *fakeYapi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/api/project/get":
-		reply(map[string]any{"_id": 7})
+		project := map[string]any{"_id": 7}
+		if f.name != "" {
+			project["name"] = f.name
+		}
+		reply(project)
 	case "/api/interface/getCatMenu":
 		var cats []map[string]any
 		for name, id := range f.categories {
@@ -156,6 +161,58 @@ func TestFormatReportsFailedSaves(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error %q lacks the result summary %q", msg, want)
 		}
+	}
+}
+
+// The result names the project by its id and by the name YApi gives it, and so
+// does the error of an export that saved only some endpoints; without a name
+// from YApi, the id alone names it.
+func TestFormatNamesTheProject(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project string
+		label   string
+	}{
+		{"a name", "Order service", `YApi project 7 "Order service" (`},
+		{"a name in Chinese", "订单服务", `YApi project 7 "订单服务" (`},
+		{"a name with quotes", `Orders "v2"`, `YApi project 7 "Orders \"v2\"" (`},
+		{"no name", "", "YApi project 7 ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yapi := &fakeYapi{token: "secret", name: tc.project, categories: map[string]int64{}, existing: map[string]int64{}}
+			server := httptest.NewServer(yapi)
+			defer server.Close()
+			f := &YapiFormatter{client: server.Client()}
+			opts := formatter.FormatOptions{Params: json.RawMessage(`{"server":"` + server.URL + `","token":"secret"}`)}
+
+			out, err := f.Format([]model.ApiEndpoint{{Name: "ping", Path: "/ping", Method: "GET"}}, opts)
+			if err != nil {
+				t.Fatalf("Format: %v", err)
+			}
+			var res map[string]any
+			if err := json.Unmarshal(out, &res); err != nil {
+				t.Fatalf("result is not JSON: %v\n%s", err, out)
+			}
+			if res["project"] != float64(7) {
+				t.Errorf("project = %v, want 7", res["project"])
+			}
+			name, ok := res["projectName"]
+			if tc.project == "" && ok {
+				t.Errorf("a project YApi gives no name for has projectName %v", name)
+			}
+			if tc.project != "" && name != tc.project {
+				t.Errorf("projectName = %v, want %q", name, tc.project)
+			}
+
+			yapi.failPath = "/ping"
+			_, err = f.Format([]model.ApiEndpoint{
+				{Name: "ping", Path: "/ping", Method: "GET"},
+				{Name: "pong", Path: "/pong", Method: "GET"},
+			}, opts)
+			if err == nil || !strings.Contains(err.Error(), tc.label) {
+				t.Errorf("partial-failure error %v does not name the project as %s", err, tc.label)
+			}
+		})
 	}
 }
 

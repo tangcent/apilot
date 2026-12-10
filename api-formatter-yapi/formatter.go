@@ -1,11 +1,11 @@
 // Package yapi implements a Formatter that exports endpoints to YApi.
 //
 // With a YApi server and a project token, the endpoints are saved to that
-// project through YApi's open API and the formatter prints what it created,
-// updated or failed to save. Without a server or without a token it prints the
-// interfaces in the JSON shape YApi's "data import" accepts, so the export can
-// be checked or imported by hand, and a warning names the settings that are
-// missing to save it.
+// project through YApi's open API and the formatter prints the project's id
+// and name and what it created, updated or failed to save. Without a server
+// or without a token it prints the interfaces in the JSON shape YApi's "data
+// import" accepts, so the export can be checked or imported by hand, and a
+// warning names the settings that are missing to save it.
 package yapi
 
 import (
@@ -125,8 +125,8 @@ func (f *YapiFormatter) Format(endpoints []model.ApiEndpoint, opts formatter.For
 	result.Warnings = rules.Warnings
 	if result.Failed > 0 {
 		var msg strings.Builder
-		fmt.Fprintf(&msg, "%d of %d endpoints were not saved to YApi (created: %d, updated: %d, failed: %d)",
-			result.Failed, len(interfaces), result.Created, result.Updated, result.Failed)
+		fmt.Fprintf(&msg, "%d of %d endpoints were not saved to YApi project %s (created: %d, updated: %d, failed: %d)",
+			result.Failed, len(interfaces), result.projectLabel(), result.Created, result.Updated, result.Failed)
 		for _, item := range result.Items {
 			if item.Status == "failed" {
 				fmt.Fprintf(&msg, "\n  failed: %s %s: %s", item.Method, item.Path, item.Reason)

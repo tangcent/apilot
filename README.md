@@ -516,8 +516,9 @@ terminates as a `ref` node instead of expanding forever.
 ### YApi
 
 `--formatter yapi` saves the endpoints to a [YApi](https://github.com/YMFE/yapi)
-project when it knows the server and the project's token, and prints what it
-created, updated or failed to save:
+project when it knows the server and the project's token, and prints the
+project it saved to, by its id (`project`) and, when YApi gives one, its name
+(`projectName`), and what it created, updated or failed to save:
 
 ```bash
 apilot set yapi.server https://yapi.example.com
